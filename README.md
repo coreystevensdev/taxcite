@@ -1,7 +1,7 @@
 # TaxCite
 
 ![CI](https://github.com/coreystevensdev/taxcite/actions/workflows/tests.yml/badge.svg)
-![153 tests](https://img.shields.io/badge/tests-153-brightgreen)
+![156 tests](https://img.shields.io/badge/tests-156-brightgreen)
 
 **[Try it: taxcite.coreystevens.dev](https://taxcite.coreystevens.dev/)**: the page opens on the eval, so you see 50 real questions with the answer given, the passages retrieval pulled, and what each one scored, worst first.
 
@@ -9,7 +9,7 @@
 
 Ask a US tax question, get an answer that names the IRS publication and page it came from, so you can go read the source yourself rather than trusting the model.
 
-It is a retrieval-augmented generation pipeline over 14 IRS publications, with a human approval step before an answer is generated. Answer quality is measured rather than asserted: a Ragas harness scores faithfulness, answer relevancy and context precision over 50 questions, and the per-question scores are committed alongside the aggregates. 153 tests (pytest).
+It is a retrieval-augmented generation pipeline over 14 IRS publications, with a human approval step before an answer is generated. Answer quality is measured rather than asserted: a Ragas harness scores faithfulness, answer relevancy and context precision over 50 questions, and the per-question scores are committed alongside the aggregates. 156 tests (pytest).
 
 ## Problem
 
@@ -38,7 +38,7 @@ The LangGraph state machine has five nodes with two conditional edges. `retrieve
 | Method | Path | What it does |
 |---|---|---|
 | GET | `/health` | Liveness check, no dependencies |
-| GET | `/status` | Ingest state (`idle`/`running`/`ready`/`error`) plus chunk counts per publication |
+| GET | `/status` | Ingest state (`idle`/`running`/`ready`/`error`), chunk counts per publication, and whether answering is `live`, `not_configured`, `no_credits` or `capped`. The last two are observations recorded by a failed generation, not probes, and they expire so a topped-up account is noticed. |
 | POST | `/ask` | Runs the graph; returns a complete answer or pauses at `human_review` with a chunks preview |
 | POST | `/ask/resume` | Resumes a paused thread from its `MemorySaver` checkpoint with the human's approve/reject decision |
 
