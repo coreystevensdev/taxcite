@@ -117,6 +117,26 @@ class TestAsk:
         assert len(body["chunks_preview"]) == 1
         assert body["chunks_preview"][0]["pub_id"] == "p936"
 
+    def test_review_gate_sends_the_whole_passage(self):
+        """Approving has to be a decision about the text the model will read.
+
+        Chunks target 1,600 characters and the gate used to send text[:300],
+        so a reviewer was approving roughly a fifth of each passage.
+        """
+        from taxcite.chunk import Chunk
+
+        long_text = "Deductible mortgage interest. " * 90
+        fake_chunk = Chunk(pub_id="p936", ordinal=0, first_page=4, last_page=4, text=long_text)
+        mock = _mock_graph(interrupted=True, chunks=[fake_chunk])
+        with patch("taxcite.server._graph", mock):
+            client = TestClient(app)
+            resp = client.post("/ask", json={"question": "Can I deduct interest?"})
+
+        preview = resp.json()["chunks_preview"][0]
+        assert len(long_text) > 300
+        assert preview["text"] == long_text
+        assert preview["pages"] == "p.4"
+
     def test_empty_question_returns_422(self):
         client = TestClient(app)
         resp = client.post("/ask", json={"question": ""})

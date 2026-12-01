@@ -179,7 +179,7 @@ class Citation(BaseModel):
 class ChunkPreview(BaseModel):
     pub_id: str
     pages: str
-    excerpt: str
+    text: str
 
 
 class AskCompleteResponse(BaseModel):
@@ -339,7 +339,10 @@ def ask(request: Request, req: AskRequest) -> AskCompleteResponse | AskAwaitingR
                 ChunkPreview(
                     pub_id=c.pub_id,
                     pages=f"pp.{c.first_page}-{c.last_page}" if c.first_page != c.last_page else f"p.{c.first_page}",
-                    excerpt=c.text[:300],
+                    # Whole passage, not a slice. Chunks target 1,600 characters
+                    # and the gate used to send 300, so approving was a decision
+                    # about a fifth of the text the model would then receive.
+                    text=c.text,
                 )
                 for c in chunks
             ],
