@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -30,22 +31,49 @@ logger = logging.getLogger(__name__)
 _ingest: dict[str, object] = {"state": "idle"}
 
 # Set when Anthropic refuses on balance, cleared by the next generation that
-# works. /status needs it because key presence cannot tell a configured
+# works, which only /ask/resume runs. /status needs it because key presence cannot tell a configured
 # deployment from a funded one, and on 2026-11-22 that gap let the endpoint
 # report "live" through an outage where every answer 500'd.
 #
 # A dict for the same reason _ingest is one: the routes mutate it, and a plain
 # module-level bool would need `global` in each of them to not quietly become a
 # local that nothing reads.
-_billing: dict[str, bool] = {"blocked": False}
+_billing: dict[str, object] = {"blocked": False, "at": None}
 
-# Set when a cost cap refuses a call, cleared by the next one that completes.
+# Set when a cost cap refuses a call, cleared by the next generation that
+# completes. Five caps share this one boolean, so whichever tripped, only a
+# finished generation shows all of them had budget.
 # Separate from _billing because the two are different outages with the same
 # 503: a funded account whose cap has tripped is not an unfunded one, and the
 # remedies are opposite. /status reported "live" through eight cap trips on
 # 2026-11-25 because `answering` had no state for this, which is the exact
 # failure the comment above it warns about one outage earlier.
-_capped: dict[str, bool] = {"tripped": False}
+_capped: dict[str, object] = {"tripped": False, "at": None}
+
+# Both flags are observations, not probes: asking Anthropic for a balance, or a
+# cap for its remaining budget, costs a call. So a failure records the time and
+# /status believes it for this long, which is a circuit breaker's half-open
+# state. The expiry is not a nicety. The page only offers a live ask while
+# /status says live, so a latched flag means nothing reaches /ask/resume and
+# nothing is left that could observe a top-up having fixed it.
+_DEGRADED_TTL_SECONDS = 600
+
+
+def _mark(flag: dict[str, object], key: str) -> None:
+    flag[key] = True
+    flag["at"] = time.monotonic()
+
+
+def _degraded(flag: dict[str, object], key: str) -> bool:
+    """True while the recorded failure is still believed.
+
+    An `at` of None means believe it until something clears it, which is what a
+    caller setting the boolean on its own is asking for.
+    """
+    if not flag[key]:
+        return False
+    at = flag["at"]
+    return at is None or (time.monotonic() - float(at)) < _DEGRADED_TTL_SECONDS
 
 # Anthropic gives an exhausted balance no distinct error type or code: it is a
 # BadRequestError whose message names it. Matching the text is fragile, so a miss
@@ -233,11 +261,11 @@ def status() -> dict:
     # Names only, never values: this endpoint is public.
     if not all(os.environ.get(k) for k in _REQUIRED_KEYS):
         answering = "not_configured"
-    elif _billing["blocked"]:
+    elif _degraded(_billing, "blocked"):
         # Observed, not probed: checking a balance costs a call, so this reports
         # what the last generation actually got back.
         answering = "no_credits"
-    elif _capped["tripped"]:
+    elif _degraded(_capped, "tripped"):
         # After no_credits on purpose. Both can be set at once, and an exhausted
         # balance outranks a tripped cap: it blocks every call rather than one
         # workload, and topping up is a different remedy from widening a cap.
@@ -296,7 +324,7 @@ def ask(request: Request, req: AskRequest) -> AskCompleteResponse | AskAwaitingR
         _graph.invoke(initial, config=config)
     except CostBudgetExceeded as exc:
         # Log the spend detail; don't hand budget figures to an anonymous caller.
-        _capped["tripped"] = True
+        _mark(_capped, "tripped")
         logger.warning("Cost cap tripped for thread %s: %s", thread_id, exc)
         raise HTTPException(
             status_code=503,
@@ -308,7 +336,7 @@ def ask(request: Request, req: AskRequest) -> AskCompleteResponse | AskAwaitingR
         # handler and a visitor saw a bare "Internal Server Error".
         if not _is_credit_exhausted(exc):
             raise
-        _billing["blocked"] = True
+        _mark(_billing, "blocked")
         logger.error("Anthropic refused on balance for thread %s", thread_id)
         raise HTTPException(
             status_code=503,
@@ -323,11 +351,12 @@ def ask(request: Request, req: AskRequest) -> AskCompleteResponse | AskAwaitingR
         logger.exception("Graph execution failed for thread %s", thread_id)
         raise HTTPException(status_code=500, detail="Graph execution failed. Check server logs.") from exc
 
-    _billing["blocked"] = False
-    # This path embedded the question, so the embed caps are demonstrably
-    # passing. Unlike the billing flag it is not claiming anything about
-    # Anthropic, which /ask never reaches.
-    _capped["tripped"] = False
+    # Deliberately clears neither flag. This path stops at the human_review
+    # interrupt, so it never calls Anthropic and never spends against
+    # generation_cap. It used to clear both, which meant an /ask after a refusal
+    # put /status back to "live" while generation was still broken, and the five
+    # caps are independent, so passing query_embed_cap says nothing about the
+    # one that tripped. Only /ask/resume observes either, so only it clears.
     snapshot = _graph.get_state(config)
 
     if snapshot.next:
@@ -368,7 +397,7 @@ def ask_resume(request: Request, req: ResumeRequest) -> AskCompleteResponse:
     try:
         _graph.invoke(Command(resume=req.approved), config=config)
     except CostBudgetExceeded as exc:
-        _capped["tripped"] = True
+        _mark(_capped, "tripped")
         logger.warning("Cost cap tripped for thread %s: %s", req.thread_id, exc)
         raise HTTPException(
             status_code=503,
@@ -380,7 +409,7 @@ def ask_resume(request: Request, req: ResumeRequest) -> AskCompleteResponse:
         # handler and a visitor saw a bare "Internal Server Error".
         if not _is_credit_exhausted(exc):
             raise
-        _billing["blocked"] = True
+        _mark(_billing, "blocked")
         logger.error("Anthropic refused on balance for thread %s", req.thread_id)
         raise HTTPException(
             status_code=503,
@@ -395,8 +424,12 @@ def ask_resume(request: Request, req: ResumeRequest) -> AskCompleteResponse:
         logger.exception("Graph resume failed for thread %s", req.thread_id)
         raise HTTPException(status_code=500, detail="Graph resume failed. Check server logs.") from exc
 
+    # This path generated an answer, so it is the only one that has seen both
+    # a funded account and a cap with budget left.
     _billing["blocked"] = False
+    _billing["at"] = None
     _capped["tripped"] = False
+    _capped["at"] = None
     values = _graph.get_state(config).values
     return AskCompleteResponse(
         answer=values.get("answer", ""),

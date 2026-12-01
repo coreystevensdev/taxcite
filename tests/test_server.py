@@ -234,15 +234,70 @@ class TestAsk:
 
     def test_a_working_generation_clears_the_credit_flag(self):
         # Otherwise the first refusal latches and /status reports no_credits
-        # forever, which is the same defect as reporting live forever.
+        # forever, which is the same defect as reporting live forever. It has to
+        # be the resume path: /ask stops at the interrupt and never generates.
         from taxcite import server
 
         server._billing["blocked"] = True
+        server._billing["at"] = None
+        # interrupted=True so get_state reports a run waiting at the gate,
+        # which is what /ask/resume checks before it resumes anything.
+        mock = _mock_graph(interrupted=True)
+        with patch("taxcite.server._graph", mock):
+            client = TestClient(app)
+            resp = client.post(
+                "/ask/resume",
+                json={"thread_id": "11111111-2222-3333-4444-555555555555", "approved": True},
+            )
+            assert resp.status_code == 200
+            assert client.get("/status").json()["answering"] == "live"
+
+    def test_an_ask_does_not_clear_a_refusal_it_never_saw(self):
+        # /ask stops at the human_review interrupt, so it never calls Anthropic.
+        # It used to clear the flag anyway, which put /status back to "live"
+        # while generation was still refusing, and the page reads /status once
+        # on load, so a stale tab was enough to trigger it.
+        from taxcite import server
+
+        server._billing["blocked"] = True
+        server._billing["at"] = None
+        server._capped["tripped"] = False
         mock = _mock_graph("Yes, it is deductible.", [])
         with patch("taxcite.server._graph", mock):
             client = TestClient(app)
             assert client.post("/ask", json={"question": "test question"}).status_code == 200
-            assert client.get("/status").json()["answering"] == "live"
+            assert client.get("/status").json()["answering"] == "no_credits"
+
+    def test_an_ask_does_not_clear_a_cap_trip_it_never_spent_against(self):
+        # Five caps, one boolean. Passing query_embed_cap says nothing about
+        # generation_cap, which is the one a resume trips.
+        from taxcite import server
+
+        server._billing["blocked"] = False
+        server._capped["tripped"] = True
+        server._capped["at"] = None
+        mock = _mock_graph("Yes, it is deductible.", [])
+        with patch("taxcite.server._graph", mock):
+            client = TestClient(app)
+            assert client.post("/ask", json={"question": "test question"}).status_code == 200
+            assert client.get("/status").json()["answering"] == "capped"
+
+    def test_a_stale_refusal_expires_so_the_page_can_try_again(self):
+        # The page only offers a live ask while /status says live, so a latched
+        # flag means nothing reaches /ask/resume and nothing can observe that a
+        # top-up fixed it. The flag is an observation and it goes stale.
+        import time
+
+        from taxcite import server
+
+        server._capped["tripped"] = False
+        server._billing["blocked"] = True
+        server._billing["at"] = time.monotonic() - (server._DEGRADED_TTL_SECONDS + 1)
+        client = TestClient(app)
+        assert client.get("/status").json()["answering"] == "live"
+
+        server._billing["at"] = time.monotonic()
+        assert client.get("/status").json()["answering"] == "no_credits"
 
     def test_database_unavailable_returns_503(self):
         import psycopg2
