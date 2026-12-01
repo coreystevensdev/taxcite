@@ -571,3 +571,48 @@ class TestRateLimit:
             app.state.limiter = original
 
         assert resp.status_code == 429
+
+
+def _typed_bad_request(error_type: str, message: str) -> "anthropic.BadRequestError":
+    """A 400 carrying a body, which is where the SDK reads `type` from."""
+    response = httpx.Response(
+        400, request=httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+    )
+    return anthropic.BadRequestError(
+        message,
+        response=response,
+        body={"error": {"type": error_type, "message": message}},
+    )
+
+
+class TestCreditExhaustionDetection:
+    """Two signals, and the structured one is the one the SDK asks for."""
+
+    def test_the_sentence_is_still_recognised(self):
+        from taxcite.server import _is_credit_exhausted
+
+        assert _is_credit_exhausted(_credit_error())
+
+    def test_a_typed_billing_error_is_recognised_without_the_sentence(self):
+        # The SDK says of the message field: "its wording can change, so don't
+        # match on it." This is the case a reworded message would produce.
+        from taxcite.server import _is_credit_exhausted
+
+        exc = _typed_bad_request("billing_error", "Your plan cannot complete this request.")
+
+        assert _is_credit_exhausted(exc)
+
+    def test_an_ordinary_typed_400_is_left_alone(self):
+        from taxcite.server import _is_credit_exhausted
+
+        exc = _typed_bad_request("invalid_request_error", "messages.0.content: too long")
+
+        assert not _is_credit_exhausted(exc)
+
+    def test_a_bad_request_with_no_body_falls_back_to_the_text(self):
+        """body=None means type is None, which is the shape the live SDK gave
+        before it populated type at all. The fallback has to survive that."""
+        from taxcite.server import _is_credit_exhausted
+
+        assert _is_credit_exhausted(_bad_request("Your credit balance is too low."))
+        assert not _is_credit_exhausted(_bad_request("overloaded"))
