@@ -75,14 +75,24 @@ def _degraded(flag: dict[str, object], key: str) -> bool:
     at = flag["at"]
     return at is None or (time.monotonic() - float(at)) < _DEGRADED_TTL_SECONDS
 
-# Anthropic gives an exhausted balance no distinct error type or code: it is a
-# BadRequestError whose message names it. Matching the text is fragile, so a miss
-# falls through to the behaviour this had before rather than to a wrong answer.
+# An exhausted balance is a BadRequestError, so the caller's except clause has
+# already settled the status by the time this runs.
+#
+# Two signals, because neither is enough alone. `type` is the structured one and
+# the SDK prefers it: APIStatusError reads it off body["error"]["type"], and
+# "billing_error" is in the ErrorType union. But no error_code exists for an
+# empty balance (the documented ones are organisation and contract scoped, like
+# enforced_spend_limit_reached), so `type` is as structured as this case gets,
+# and whether Anthropic sends billing_error rather than invalid_request_error
+# for a drained balance is not verifiable here without draining one. The text
+# match stays as the path known to work, and a miss still falls through to the
+# behaviour this had before rather than to a wrong answer.
 _CREDIT_EXHAUSTED = "credit balance is too low"
+_BILLING = "billing_error"
 
 
 def _is_credit_exhausted(exc: anthropic.BadRequestError) -> bool:
-    return _CREDIT_EXHAUSTED in str(exc)
+    return getattr(exc, "type", None) == _BILLING or _CREDIT_EXHAUSTED in str(exc)
 
 
 def _run_ingest_thread() -> None:
