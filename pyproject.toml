@@ -37,9 +37,12 @@ dev = [
 eval = [
   "ragas>=0.2",
   "datasets>=2.20",
-  # ragas/llms/base.py imports langchain_community.chat_models.vertexai, which
-  # 0.4 removed. Without this bound `pip install .[eval]` resolves to a pair that
-  # cannot import ragas at all, so the eval extra was uninstallable as written.
+  # Was pinned <0.4: ragas/llms/base.py used to import
+  # langchain_community.chat_models.vertexai, which 0.4 removed, and the pair
+  # could not import ragas at all. ragas 0.4.4 no longer does that. Checked
+  # before widening, on langchain-community 0.4.2: ragas, ragas.llms,
+  # ragas.llms.base and ragas.metrics all import. The upper bound stays because
+  # this pair has broken once.
   "langchain-community>=0.3,<0.5",
   # eval_harness._judge_llm and _judge_embeddings import these inside the
   # function body, so nothing fails until an eval actually runs. Neither was
