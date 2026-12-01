@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 # uv, pinned rather than :latest so the image is reproducible. It installs from
 # uv.lock, which means the container holds exactly the tree the lock records and
