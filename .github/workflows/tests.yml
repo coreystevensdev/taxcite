@@ -6,6 +6,12 @@ on:
   pull_request:
     branches: [main]
 
+# Least privilege by default. Every job here checks out, builds and tests;
+# none pushes an image, comments on a pull request or needs OIDC, so the
+# write half of the default token was never used.
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
