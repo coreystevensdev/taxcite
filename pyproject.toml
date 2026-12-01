@@ -32,7 +32,7 @@ dependencies = [
 dev = [
   "pytest>=8",
   "pytest-httpx>=0.34",
-  "ruff>=0.16,<0.17",
+  "ruff>=0.16,<0.18",
 ]
 eval = [
   "ragas>=0.2",
@@ -40,7 +40,7 @@ eval = [
   # ragas/llms/base.py imports langchain_community.chat_models.vertexai, which
   # 0.4 removed. Without this bound `pip install .[eval]` resolves to a pair that
   # cannot import ragas at all, so the eval extra was uninstallable as written.
-  "langchain-community>=0.3,<0.4",
+  "langchain-community>=0.3,<0.5",
   # eval_harness._judge_llm and _judge_embeddings import these inside the
   # function body, so nothing fails until an eval actually runs. Neither was
   # ever declared, so `pip install -e '.[eval]'` could not import either one.
