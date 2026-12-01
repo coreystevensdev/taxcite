@@ -155,10 +155,53 @@ function citeChips(contexts) {
   return pubs;
 }
 
-function showAnswer({mode, why, text, cites}) {
+// The gate sends whole passages, so the card shows this much and offers the
+// rest. Eight untrimmed 1,600 character chunks is a page of scrolling before
+// the reviewer reaches the buttons they came for.
+const PREVIEW_CHARS = 300;
+
+function renderPassages(chunks) {
+  const host = $("anspassages");
+  if (!chunks || !chunks.length) {
+    host.innerHTML = "";
+    host.classList.remove("on");
+    return;
+  }
+  host.classList.add("on");
+  host.innerHTML =
+    `<div class="phead">${chunks.length} passage${chunks.length === 1 ? "" : "s"} retrieved, in the order the model will read them</div>` +
+    `<div class="pgrid">` +
+    chunks.map((c, i) => {
+      const full = String(c.text ?? "");
+      const cut = full.length > PREVIEW_CHARS;
+      return `<article class="pcard">` +
+        `<header>` +
+          `<span class="pn">${i + 1}</span>` +
+          `<span class="ppub">Pub. ${esc(String(c.pub_id ?? "").replace(/^p/, ""))}</span>` +
+          `<span class="ppg">${esc(c.pages)}</span>` +
+        `</header>` +
+        `<p class="pbody" id="pb${i}">${esc(cut ? full.slice(0, PREVIEW_CHARS) + "\u2026" : full)}</p>` +
+        (cut
+          ? `<button type="button" class="pmore" data-i="${i}">Show all ${full.length.toLocaleString()} characters</button>`
+          : "") +
+      `</article>`;
+    }).join("") +
+    `</div>`;
+
+  for (const btn of host.querySelectorAll(".pmore")) {
+    btn.addEventListener("click", () => {
+      $("pb" + btn.dataset.i).textContent = String(chunks[btn.dataset.i].text ?? "");
+      btn.remove();
+    });
+  }
+}
+
+function showAnswer({mode, why, text, cites, passages}) {
   $("ansmode").textContent = mode;
   $("answhy").textContent = why;
   $("anstext").textContent = text;
+  $("anstext").hidden = !text;
+  renderPassages(passages);
   $("anscites").innerHTML = (cites || [])
     .map(c => `<span class="cite-chip">${esc(c)}</span>`).join("");
   $("review").innerHTML = "";
@@ -230,8 +273,9 @@ async function ask(question) {
         showAnswer({
           mode: "paused for review",
           why: "Retrieval ran and the graph stopped before generating. These are the passages it would use.",
-          text: (d.chunks_preview || []).map(c => `${c.pub_id} ${c.pages}\n${c.excerpt}`).join("\n\n"),
+          text: "",
           cites: [...new Set((d.chunks_preview || []).map(c => `Pub. ${c.pub_id.replace(/^p/, "")}`))],
+          passages: d.chunks_preview || [],
         });
         renderGate(d.thread_id);
         return;

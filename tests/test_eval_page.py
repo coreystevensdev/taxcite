@@ -180,6 +180,22 @@ def test_the_page_handles_the_human_review_interrupt(client):
     assert "chunks_preview" in body
 
 
+def test_the_gate_renders_each_passage_as_its_own_card(client):
+    """One textarea of eight concatenated excerpts is not a review surface.
+
+    The reviewer has to be able to tell the passages apart and reach the full
+    text of any one of them before approving.
+    """
+    body = served(client)
+
+    # The attribute form, not the bare class name: served() concatenates the
+    # stylesheet too, so "pcard" alone passes on the CSS rule and says nothing
+    # about whether anything renders a card.
+    assert 'class="pcard"' in body
+    assert "Show all" in body
+    assert "renderPassages" in body
+
+
 def test_the_gate_offers_both_answers(client):
     """Declining has to be possible, or it is not a gate."""
     body = served(client)
