@@ -37,7 +37,7 @@ jobs:
       LANGCHAIN_PROJECT: taxcite-ci
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v5
         with:
@@ -82,7 +82,7 @@ jobs:
     name: Image builds and can import itself
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       # The test suite runs from the repo, so it passes whether or not the
       # package installs into the image. This is the only thing that notices.
