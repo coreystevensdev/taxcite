@@ -82,26 +82,30 @@ line-length = 100
 target-version = "py312"
 
 [tool.coverage.run]
+# Branch coverage is off by default in coverage.py, so fail_under was gating
+# statements alone and partial conditionals counted as fully covered.
+branch = true
 source = ["src/taxcite"]
 
 [tool.coverage.report]
 # Ratchet, not target. Measured 2026-12-01 with the invocation and the extras CI
-# uses: 82.37% of statements, 155 passed and 5 skipped.
+# uses: 80.24% across 155 passed and 5 skipped tests, 196 branches of which 20 are partial.
 #
-# This was 77 for part of a day, set from a CI reading of 78.94% while a local
-# run said 82.82%. The gap was tests/test_parse.py, whose five tests skipped
-# themselves unless data/raw/p936.pdf was cached, which no runner has, leaving
-# parse.py at 30.61% in CI. The publication is a committed fixture now and those
-# five run everywhere, so parse.py reads 93.88% and the two numbers agree again.
+# That is lower than the 82.37% this reported before branch = true, and the
+# coverage did not move. Statements alone scored a half-taken conditional as
+# covered; the combined figure does not. So the floor came down with it, which is
+# the honest direction when the measurement gets stricter rather than the code
+# getting worse.
 #
-# The 5 that still skip are environmental and expected: three want a live
-# Postgres with pgvector via DATABASE_URL, two want pandas from the eval extra.
+# fail_under lives here rather than as a CI flag so a local pytest --cov enforces
+# the same number. Deterministic across runs, unlike tellsight's web package, so
+# the margin under the measurement is real margin.
 #
 # precision 2 is load-bearing, not cosmetic. coverage.py compares fail_under
-# against the total rounded to `precision` places, so at the default 0 a floor
-# of N only fires below N minus 0.5: a measured 93.68% against 94 printed
-# "FAIL ... not reached" and still exited 0. Two places makes the comparison
-# mean what the number says.
+# against the total rounded to `precision` places, so at the default 0 a floor of
+# N only fires below N minus 0.5: a measured 93.68% against 94 printed
+# "FAIL ... not reached" and still exited 0. Two places makes the comparison mean
+# what the number says.
 precision = 2
-fail_under = 81
+fail_under = 79
 show_missing = true
