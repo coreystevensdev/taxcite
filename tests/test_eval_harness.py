@@ -215,8 +215,7 @@ def test_judge_call_cost_prices_usage_metadata():
 
     response = _judge_response(usage_metadata={"input_tokens": 1000, "output_tokens": 200})
     expected = (
-        1000 * cost.ANTHROPIC_INPUT_COST_PER_TOKEN
-        + 200 * cost.ANTHROPIC_OUTPUT_COST_PER_TOKEN
+        1000 * cost.ANTHROPIC_INPUT_COST_PER_TOKEN + 200 * cost.ANTHROPIC_OUTPUT_COST_PER_TOKEN
     )
     assert judge_call_cost(response) == expected
 
@@ -225,13 +224,8 @@ def test_judge_call_cost_falls_back_to_llm_output_and_legacy_names():
     from taxcite import cost
     from taxcite.eval_harness import judge_call_cost
 
-    response = _judge_response(
-        llm_output={"usage": {"prompt_tokens": 10, "completion_tokens": 5}}
-    )
-    expected = (
-        10 * cost.ANTHROPIC_INPUT_COST_PER_TOKEN
-        + 5 * cost.ANTHROPIC_OUTPUT_COST_PER_TOKEN
-    )
+    response = _judge_response(llm_output={"usage": {"prompt_tokens": 10, "completion_tokens": 5}})
+    expected = 10 * cost.ANTHROPIC_INPUT_COST_PER_TOKEN + 5 * cost.ANTHROPIC_OUTPUT_COST_PER_TOKEN
     assert judge_call_cost(response) == expected
 
 
@@ -294,7 +288,9 @@ def test_judge_finished_defaults_to_finished_when_nothing_reports_a_reason():
 def test_judge_finished_prefers_generation_info_when_present():
     from taxcite.eval_harness import judge_finished
 
-    truncated = _llm_result("finish_reason", "end_turn", generation_info={"finish_reason": "max_tokens"})
+    truncated = _llm_result(
+        "finish_reason", "end_turn", generation_info={"finish_reason": "max_tokens"}
+    )
     assert judge_finished(truncated) is False
 
 
@@ -454,3 +450,37 @@ class TestJudgeJsonRepair:
 
         result = asyncio.run(wrapper.generate())
         assert json.loads(result.generations[0][0].text)["reason"] == "isn't exempt"
+
+
+def test_judge_call_cost_walks_past_generations_that_carry_no_usage():
+    from types import SimpleNamespace
+
+    from taxcite import cost
+    from taxcite.eval_harness import judge_call_cost
+
+    # Ragas hands back a list of lists, and which entry carries usage_metadata
+    # moves between langchain versions. The first list here has a generation
+    # with none, so both loops have to keep going.
+    bare = SimpleNamespace(message=SimpleNamespace(usage_metadata=None))
+    priced = SimpleNamespace(
+        message=SimpleNamespace(usage_metadata={"input_tokens": 1000, "output_tokens": 500})
+    )
+    # priced first in the second list, so the inner break is what stops the
+    # loop. With priced last, a missing break would reach the same answer by
+    # accident and the mutation would survive.
+    response = SimpleNamespace(generations=[[bare], [priced, bare]], llm_output=None)
+
+    expected = (
+        1000 * cost.ANTHROPIC_INPUT_COST_PER_TOKEN + 500 * cost.ANTHROPIC_OUTPUT_COST_PER_TOKEN
+    )
+    assert judge_call_cost(response) == pytest.approx(expected)
+
+
+def test_repair_json_escapes_leaves_invalid_json_with_nothing_to_repair():
+    from taxcite.eval_harness import repair_json_escapes
+
+    # Invalid, but not because of an illegal escape, so the substitution is a
+    # no-op and the original has to come back untouched. Returning the
+    # "repaired" string here would let this rewrite output it did not fix.
+    broken = '{"verdict": }'
+    assert repair_json_escapes(broken) == broken

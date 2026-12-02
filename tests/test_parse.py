@@ -97,10 +97,63 @@ def test_reports_one_column_when_there_is_no_gutter():
 
     with pdfplumber.open(PUB) as pdf:
         single = [
-            n
-            for n, page in enumerate(pdf.pages)
-            if _gutter_x(page, 0.0, float(page.width)) is None
+            n for n, page in enumerate(pdf.pages) if _gutter_x(page, 0.0, float(page.width)) is None
         ]
         assert single, "expected at least one single-column page in this pub"
         page = pdf.pages[single[0]]
         assert len(_columns(page, 0.0, float(page.width))) <= 1
+
+
+class _FakePage:
+    """Only extract_words is used by _gutter_x."""
+
+    def __init__(self, words):
+        self._words = words
+
+    def extract_words(self):
+        return self._words
+
+
+def _words(n, x0, x1):
+    return [{"x0": x0, "x1": x1} for _ in range(n)]
+
+
+def test_gutter_needs_enough_words_to_be_worth_measuring():
+    from taxcite.parse import _MIN_WORDS_FOR_COLUMNS
+
+    # Deliberately a page that LOOKS two-column: two blocks of words with a
+    # clear empty stripe between them. With too few words to trust, the answer
+    # still has to be None, so a sparse title page is not read as two columns.
+    sparse = [{"x0": 10.0 + i, "x1": 30.0 + i} for i in range(19)]
+    sparse += [{"x0": 420.0 + i, "x1": 440.0 + i} for i in range(_MIN_WORDS_FOR_COLUMNS - 20)]
+    assert len(sparse) < _MIN_WORDS_FOR_COLUMNS
+
+    assert _gutter_x(_FakePage(sparse), 0.0, 600.0) is None
+
+    # Control: the same layout with enough words does find the stripe, so the
+    # None above is the word count and not the geometry.
+    dense = sparse + [{"x0": 420.0, "x1": 440.0}, {"x0": 10.0, "x1": 30.0}]
+    assert len(dense) >= _MIN_WORDS_FOR_COLUMNS
+    assert _gutter_x(_FakePage(dense), 0.0, 600.0) is not None
+
+
+def test_gutter_needs_a_span_wide_enough_to_have_a_middle():
+    from taxcite.parse import _MIN_WORDS_FOR_COLUMNS
+
+    # Plenty of words, all stacked at one x: the middle half of a zero-width
+    # span is a single pixel, and the minimum of one point is not a trough.
+    page = _FakePage(_words(_MIN_WORDS_FOR_COLUMNS + 5, 50.0, 50.5))
+
+    assert _gutter_x(page, 0.0, 600.0) is None
+
+
+def test_gutter_survives_an_extraction_with_no_measurable_ink():
+    from taxcite.parse import _MIN_WORDS_FOR_COLUMNS
+
+    # Every word reversed, x1 before x0. pdfplumber does not emit this, and a
+    # probe over the real publication never reaches the guard, so the only way
+    # in is a malformed extraction. Without it inked[0] is an IndexError rather
+    # than a page that quietly falls back to single-column reading.
+    page = _FakePage([{"x0": 80.0, "x1": 40.0} for _ in range(_MIN_WORDS_FOR_COLUMNS + 5)])
+
+    assert _gutter_x(page, 0.0, 600.0) is None
