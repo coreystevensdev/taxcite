@@ -94,13 +94,27 @@ source = ["src/taxcite"]
 
 [tool.coverage.report]
 # Ratchet, not target. Measured 2026-12-01 with the invocation and the extras CI
-# uses: 100.00% across 219 passed and 3 skipped tests, 0 partial branches.
+# uses: 100.00%. 220 passed and 3 skipped locally, 223 passed in CI, where
+# DATABASE_URL points at a real pgvector and the integration tests run.
 #
 # That is lower than the 82.37% this reported before branch = true, and the
 # coverage did not move. Statements alone scored a half-taken conditional as
 # covered; the combined figure does not. So the floor came down with it, which is
 # the honest direction when the measurement gets stricter rather than the code
 # getting worse.
+#
+# Reaching 100 immediately caught something a floor of 97 would have hidden:
+# the lifespan's `if os.getenv("DATABASE_URL")` arcs were covered by accident
+# in both directions and by neither environment on its own. Locally the var is
+# unset, so every TestClient start took the false side and monkeypatch tests
+# supplied the true one. CI sets it for the pgvector service, so the true side
+# always ran and nothing took the false one. Same code, 100% here and 99.82%
+# there. The fix is a test that unsets the var explicitly, which makes the
+# coverage independent of whatever the environment happens to provide.
+#
+# Verified by reproducing CI rather than reasoning about it: a local
+# pgvector/pgvector:pg16 container with DATABASE_URL pointed at it gives 223
+# passed and 100.00%, db.py and server.py both at 100.
 #
 # At 100% with branch coverage on, every statement and both sides of every
 # conditional. The floor is 100 to match, which is a policy and not just a

@@ -815,3 +815,28 @@ class TestResumeDegradation:
         assert resp.status_code == 500
         assert "model credits" not in resp.text
         assert server._billing["blocked"] is False
+
+
+def test_cold_start_without_a_database_url_touches_no_database(monkeypatch):
+    """Explicitly unset, not merely absent.
+
+    This arc used to be covered by accident: locally DATABASE_URL is unset so
+    every TestClient start took it, while CI sets the var for its pgvector
+    service and so never did. The suite read 100% here and 99.82% there, for
+    the same code. Monkeypatching both directions is what makes the coverage
+    independent of whichever environment happens to run it.
+    """
+    from taxcite import server as srv
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    touched = []
+    monkeypatch.setattr("taxcite.db.get_connection", lambda: touched.append("open"))
+    monkeypatch.setattr("taxcite.db.close_pool", lambda: touched.append("close"))
+
+    with TestClient(app):
+        pass
+
+    # A deployment with no database still has to serve /health, which is what
+    # lets a platform start the container before the database is attached.
+    assert touched == []
+    assert srv._ingest["state"] in {"idle", "ready", "running", "error"}
