@@ -77,7 +77,8 @@ def _split_paragraphs(pages: list[Page]) -> list[_Paragraph]:
                 paragraphs.append(_Paragraph(page=page.number, text=text))
             else:
                 paragraphs.extend(
-                    _Paragraph(page=page.number, text=piece) for piece in _pack_lines(text)
+                    _Paragraph(page=page.number, text=piece)
+                    for piece in _pack_lines(text)
                 )
     return paragraphs
 
