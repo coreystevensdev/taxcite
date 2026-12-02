@@ -9,7 +9,10 @@ FROM python:3.12-slim
 # --locked and not --frozen. Both install from the lock, but only --locked fails
 # when the lock no longer matches pyproject; --frozen exits 0 and quietly uses the
 # stale one. Measured, not read off the flag names.
-COPY --from=ghcr.io/astral-sh/uv:0.8.9 /uv /usr/local/bin/uv
+# 0.13.12 and not 0.8.9: that version sat in seven advisories, the worst being
+# uv's bundled CA store trusting an emSign root whose intermediate keys are
+# compromised (GHSA-hq85-5cpj-mr62). Clearing all seven needs above 0.13.9.
+COPY --from=ghcr.io/astral-sh/uv:0.13.12 /uv /usr/local/bin/uv
 
 WORKDIR /app
 
