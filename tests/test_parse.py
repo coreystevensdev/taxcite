@@ -3,24 +3,41 @@
 These run against a real IRS publication rather than a synthetic fixture, because
 the bug they cover only exists in real two-column layouts and a hand-built PDF
 would encode whatever assumption the parser already makes.
+
+The publication is committed rather than fetched. These assert exact sentences,
+so they need a pinned document: fetching live would couple the suite to whatever
+revision the IRS is serving that morning, and a reflow upstream would read as a
+parser regression. They previously pointed at data/raw, which is gitignored, so
+all five skipped on every CI run and only ever ran on a machine that happened to
+have the corpus cached.
+
+tests/fixtures/p936-first-11-pages.pdf is the first 11 pages of p936 with images
+stripped, which is half the bytes of the full publication and preserves every
+text object and coordinate the parser reads. 11 pages because the assertions need
+page index 4 for the two-column case and a single-column page, which is index 6.
+Derived with pypdf:
+
+    r = PdfReader("data/raw/p936.pdf"); w = PdfWriter()
+    for i in range(11): w.add_page(r.pages[i])
+    for page in w.pages: page.replace_contents(page.get_contents())
+    w.remove_images(); w.compress_identical_objects()
+
+source   sha256 a4ef802b92ddd40ce2d00331b5012834dd274fd6ce74624586a1ea7dc31c32de
+fixture  sha256 a12598acb4201e1b8749d0c4110420626b52d206bf287c2eba84e81a073d190e
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from taxcite.parse import _columns, _gutter_x, parse_pdf
 
-PUB = Path(__file__).parent.parent / "data" / "raw" / "p936.pdf"
-
-pytestmark = pytest.mark.skipif(not PUB.exists(), reason="p936.pdf not cached locally")
+PUB = Path(__file__).parent / "fixtures" / "p936-first-11-pages.pdf"
 
 
 def test_parses_every_page_with_1_based_numbers():
     pages = parse_pdf(PUB)
-    assert len(pages) > 10
+    assert len(pages) == 11
     assert [p.number for p in pages] == list(range(1, len(pages) + 1))
 
 
