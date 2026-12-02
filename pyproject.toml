@@ -94,13 +94,23 @@ source = ["src/taxcite"]
 
 [tool.coverage.report]
 # Ratchet, not target. Measured 2026-12-01 with the invocation and the extras CI
-# uses: 86.24% across 179 passed and 3 skipped tests, 0 partial branches left.
+# uses: 91.65% across 196 passed and 3 skipped tests, 0 partial branches left.
 #
 # That is lower than the 82.37% this reported before branch = true, and the
 # coverage did not move. Statements alone scored a half-taken conditional as
 # covered; the combined figure does not. So the floor came down with it, which is
 # the honest direction when the measurement gets stricter rather than the code
 # getting worse.
+#
+# fetch.py and __main__.py both reached 100% in a later pass. The one worth
+# naming is fetch.py's %PDF check: the IRS serves an HTML notice with a 200
+# for a publication that moved, so a status check alone writes that page to a
+# .pdf and the failure surfaces two stages later inside the parser, pointing
+# at the wrong thing. Nothing had tested either refusal.
+#
+# One mutation survives there: _read_meta's `if not path.exists()` fast path.
+# read_text on a missing file raises FileNotFoundError, an OSError, which the
+# except below already catches, so both routes return None.
 #
 # Zero partial branches as of 2026-12-02, down from 20. agent.py, chunk.py,
 # db.py and parse.py are at 100%.
@@ -138,5 +148,5 @@ precision = 2
 # pytest imports __main__ rather than running it, so the module guard's body
 # cannot execute under any test and the line otherwise reads as a real gap.
 exclude_also = ["if __name__ == .__main__.:"]
-fail_under = 86
+fail_under = 91
 show_missing = true
