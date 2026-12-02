@@ -760,3 +760,83 @@ def test_cold_start_with_a_populated_corpus_starts_no_ingest(monkeypatch):
     assert srv._ingest["state"] == "ready"
     assert calls["migrated"] == 1
     assert calls["closed"] == 1
+
+
+class TestResumeDegradation:
+    """/ask/resume carries its own copy of /ask's BadRequestError handler.
+
+    Only the /ask copy had a test. Resume is where a visitor has already
+    approved and is waiting for the answer, so this is the worse moment of the
+    two to return a bare Internal Server Error.
+    """
+
+    def _interrupted_then(self, side_effect):
+        mock = MagicMock()
+        interrupted = MagicMock()
+        interrupted.next = ("human_review",)
+        interrupted.values = _BASE_STATE
+        mock.get_state.return_value = interrupted
+        mock.invoke.side_effect = side_effect
+        return mock
+
+    def test_credit_exhaustion_on_resume_returns_503(self):
+        from taxcite import server
+
+        server._billing.update({"blocked": False, "at": None})
+        mock = self._interrupted_then(_credit_error())
+
+        with patch("taxcite.server._graph", mock):
+            client = TestClient(app)
+            resp = client.post(
+                "/ask/resume", json={"thread_id": _VALID_THREAD_ID, "approved": True}
+            )
+
+        assert resp.status_code == 503
+        assert "model credits" in resp.json()["detail"]
+        # /status reads this flag, so an exhaustion discovered on resume has to
+        # set it too or the page keeps claiming the deployment is healthy.
+        assert server._billing["blocked"] is True
+
+    def test_a_different_bad_request_on_resume_is_not_called_a_credit_problem(self):
+        from taxcite import server
+
+        server._billing.update({"blocked": False, "at": None})
+        mock = self._interrupted_then(_bad_request("max_tokens: must be >= 1"))
+
+        with patch("taxcite.server._graph", mock):
+            client = TestClient(app, raise_server_exceptions=False)
+            resp = client.post(
+                "/ask/resume", json={"thread_id": _VALID_THREAD_ID, "approved": True}
+            )
+
+        # Re-raised rather than relabelled, so it keeps the 500 it always had.
+        # Calling a malformed request a billing problem sends the operator to
+        # top up an account that is fine.
+        assert resp.status_code == 500
+        assert "model credits" not in resp.text
+        assert server._billing["blocked"] is False
+
+
+def test_cold_start_without_a_database_url_touches_no_database(monkeypatch):
+    """Explicitly unset, not merely absent.
+
+    This arc used to be covered by accident: locally DATABASE_URL is unset so
+    every TestClient start took it, while CI sets the var for its pgvector
+    service and so never did. The suite read 100% here and 99.82% there, for
+    the same code. Monkeypatching both directions is what makes the coverage
+    independent of whichever environment happens to run it.
+    """
+    from taxcite import server as srv
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    touched = []
+    monkeypatch.setattr("taxcite.db.get_connection", lambda: touched.append("open"))
+    monkeypatch.setattr("taxcite.db.close_pool", lambda: touched.append("close"))
+
+    with TestClient(app):
+        pass
+
+    # A deployment with no database still has to serve /health, which is what
+    # lets a platform start the container before the database is attached.
+    assert touched == []
+    assert srv._ingest["state"] in {"idle", "ready", "running", "error"}
