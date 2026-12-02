@@ -484,3 +484,395 @@ def test_repair_json_escapes_leaves_invalid_json_with_nothing_to_repair():
     # "repaired" string here would let this rewrite output it did not fix.
     broken = '{"verdict": }'
     assert repair_json_escapes(broken) == broken
+
+
+def test_load_dataset_skips_blank_lines(tmp_path):
+    from taxcite.eval_harness import _load_dataset
+
+    path = tmp_path / "dataset.jsonl"
+    path.write_text('{"question": "a"}\n\n   \n{"question": "b"}\n')
+
+    # A trailing newline is normal in a hand-edited jsonl and json.loads("")
+    # raises, so skipping blanks is what lets the file be edited by hand.
+    assert [d["question"] for d in _load_dataset(path)] == ["a", "b"]
+
+
+class _FakeSnapshot:
+    def __init__(self, values, nxt=()):
+        self.values = values
+        self.next = nxt
+
+
+class _FakeGraph:
+    """Two calls, the same pair the server's /ask and /ask/resume use."""
+
+    def __init__(self, snapshots):
+        self._snapshots = list(snapshots)
+        self.invocations = []
+
+    def invoke(self, payload, config=None):
+        self.invocations.append(payload)
+
+    def get_state(self, config):
+        return self._snapshots.pop(0)
+
+
+def _chunk(text):
+    from taxcite.chunk import Chunk
+
+    return Chunk(pub_id="p936", ordinal=0, first_page=1, last_page=1, text=text)
+
+
+def test_run_agent_auto_approves_the_human_review_interrupt():
+    from langgraph.types import Command
+
+    from taxcite.eval_harness import _run_agent_on_question
+
+    paused = _FakeSnapshot({"answer": "", "chunks": []}, nxt=("human_review",))
+    done = _FakeSnapshot({"answer": "Yes.", "chunks": [_chunk("Interest is deductible.")]})
+    graph = _FakeGraph([paused, done])
+
+    answer, contexts = _run_agent_on_question(graph, "Can I deduct?", {"configurable": {}})
+
+    # Without the resume every question stops at the approval gate and the
+    # whole eval scores empty answers, which reads as a model failure.
+    assert answer == "Yes."
+    assert contexts == ["Interest is deductible."]
+    assert len(graph.invocations) == 2
+    assert isinstance(graph.invocations[1], Command)
+
+
+def test_run_agent_does_not_resume_a_graph_that_already_finished():
+    from taxcite.eval_harness import _run_agent_on_question
+
+    done = _FakeSnapshot({"answer": "No.", "chunks": []})
+    graph = _FakeGraph([done])
+
+    answer, contexts = _run_agent_on_question(graph, "Can I deduct?", {"configurable": {}})
+
+    # A second invoke on a finished thread is a wasted generation call, and the
+    # eval runs one per question across the dataset.
+    assert (answer, contexts) == ("No.", [])
+    assert len(graph.invocations) == 1
+
+
+def _real_scores(data):
+    """A real DataFrame, because _aggregate_metrics_for slices with .iloc."""
+    import pandas as pd
+
+    class _Scores:
+        def to_pandas(self):
+            return pd.DataFrame(data)
+
+    return _Scores()
+
+
+def test_aggregate_metrics_for_a_subset_of_rows():
+    from taxcite.eval_harness import _aggregate_metrics_for
+
+    scores = _real_scores(
+        {
+            "faithfulness": [1.0, 0.0, 1.0],
+            "answer_relevancy": [0.9, 0.1, 0.5],
+            "context_precision": [1.0, 0.0, 1.0],
+        }
+    )
+
+    # Rows 0 and 2 only: the headline number keeps every question, and this is
+    # the companion figure over the ones whose ground truth is not stale.
+    assert _aggregate_metrics_for(scores, [0, 2]) == {
+        "faithfulness": 1.0,
+        "answer_relevancy": 0.7,
+        "context_precision": 1.0,
+    }
+
+
+def test_aggregate_metrics_for_no_rows_is_empty_not_a_nan():
+    from taxcite.eval_harness import _aggregate_metrics_for
+
+    scores = _real_scores({"faithfulness": [1.0]})
+
+    # Every question stale is possible after a TAX_YEAR bump. An empty mean is
+    # NaN, which serialises to the invalid JSON literal NaN and makes the whole
+    # report unparseable.
+    assert _aggregate_metrics_for(scores, []) == {}
+
+
+def test_provenance_records_the_revision_and_the_models():
+    from taxcite.eval_harness import _provenance
+
+    prov = _provenance()
+
+    # A published score with no model version and no revision cannot be
+    # compared against anything later.
+    assert len(prov["git_revision"]) == 40
+    assert isinstance(prov["git_dirty"], bool)
+    assert prov["judge_embedding_model"] == "voyage-3"
+    assert prov["corpus_embedding_model"] != prov["judge_embedding_model"]
+
+
+def test_provenance_without_git_still_produces_a_report(monkeypatch):
+    import subprocess
+
+    from taxcite.eval_harness import _provenance
+
+    def no_git(*args, **kwargs):
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(subprocess, "run", no_git)
+
+    prov = _provenance()
+
+    # The image has no .git. Losing provenance is worth noting, not worth
+    # failing a run that otherwise produced numbers.
+    assert prov["git_revision"] is None
+    assert prov["git_dirty"] is False
+    assert prov["generated_at"]
+
+
+def test_score_with_ragas_says_which_extra_to_install():
+    from taxcite.eval_harness import _score_with_ragas
+
+    # ragas and datasets live in the eval extra, and CI installs dev only. The
+    # message is the whole value of catching ImportError here: the default is a
+    # traceback three frames inside ragas.
+    with pytest.raises(SystemExit, match=r"taxcite\[eval\]"):
+        _score_with_ragas([{"user_input": "q", "response": "a"}])
+
+
+@pytest.fixture
+def stub_run_eval(monkeypatch, tmp_path):
+    """Everything round run_eval, so it orchestrates against no network."""
+    from taxcite import eval_harness as eh
+
+    captured = {}
+
+    monkeypatch.setattr("taxcite.agent.build_graph", lambda checkpointer=None: object())
+    monkeypatch.setattr(
+        eh, "_run_agent_on_question",
+        lambda graph, question, config: captured["answers"][question],
+    )
+
+    def fake_score(records):
+        captured["records"] = records
+        # A real DataFrame: run_eval feeds this to both _aggregate_metrics and
+        # _aggregate_metrics_for, and only the latter slices with .iloc, so the
+        # hand-rolled frame above is enough for one of them and not the other.
+        return _real_scores({"faithfulness": [1.0] * len(records)})
+
+    monkeypatch.setattr(eh, "_score_with_ragas", fake_score)
+    monkeypatch.setattr(
+        eh, "_per_sample_metrics",
+        lambda scores: [{"faithfulness": 1.0} for _ in captured["records"]],
+    )
+    monkeypatch.setattr(eh, "_provenance", lambda: {"git_revision": "deadbeef"})
+    monkeypatch.setattr(eh, "judge_cost_stats", lambda: {"calls": 0, "usd": 0.0})
+    return captured
+
+
+def _dataset(tmp_path, items):
+    import json as _json
+
+    path = tmp_path / "dataset.jsonl"
+    path.write_text("".join(_json.dumps(i) + "\n" for i in items))
+    return path
+
+
+def test_run_eval_uses_the_ragas_04_column_names(stub_run_eval, tmp_path):
+    from taxcite.eval_harness import run_eval
+
+    stub_run_eval["answers"] = {"Can I deduct?": ("Yes.", ["Interest is deductible."])}
+    dataset = _dataset(tmp_path, [{"question": "Can I deduct?", "ground_truth": "Yes."}])
+
+    run_eval(dataset_path=dataset, report_path=tmp_path / "report.json")
+
+    # The old question/answer/contexts/ground_truth set still produces numbers,
+    # which is the trap: context_precision needs `reference` and silently
+    # scored against nothing under the old names, reporting 0.12 where the
+    # retrieval was fine.
+    assert set(stub_run_eval["records"][0]) == {
+        "user_input",
+        "response",
+        "retrieved_contexts",
+        "reference",
+    }
+
+
+def test_run_eval_sends_a_non_empty_context_list(stub_run_eval, tmp_path):
+    from taxcite.eval_harness import run_eval
+
+    stub_run_eval["answers"] = {"Unanswerable?": ("I do not know.", [])}
+    dataset = _dataset(tmp_path, [{"question": "Unanswerable?", "ground_truth": "n/a"}])
+
+    run_eval(dataset_path=dataset, report_path=tmp_path / "report.json")
+
+    # Retrieval returning nothing is a real outcome, and ragas rejects an
+    # empty list rather than scoring it zero.
+    assert stub_run_eval["records"][0]["retrieved_contexts"] == [""]
+
+
+def test_run_eval_flags_a_ground_truth_pinned_to_another_tax_year(
+    stub_run_eval, tmp_path, monkeypatch
+):
+    from taxcite import eval_harness as eh
+
+    monkeypatch.setattr(eh, "corpus_tax_year", lambda texts: "2024")
+    stub_run_eval["answers"] = {
+        "Old limit?": ("I cannot say for 2021.", ["2024 text"]),
+        "Current limit?": ("$750,000.", ["2024 text"]),
+    }
+    dataset = _dataset(
+        tmp_path,
+        [
+            {"question": "Old limit?", "ground_truth": "For 2021, the limit was X."},
+            {"question": "Current limit?", "ground_truth": "The limit is $750,000."},
+        ],
+    )
+
+    report = eh.run_eval(dataset_path=dataset, report_path=tmp_path / "report.json")
+
+    # A correct refusal to state a year the ingested revision is not about
+    # scores as a failure. Naming those keeps the headline honest without
+    # letting the companion figure replace it.
+    assert report["ground_truth_year_mismatch"] == ["Old limit?"]
+    assert report["metrics_excluding_year_mismatch"] == {"faithfulness": 1.0}
+
+
+def test_a_thin_run_does_not_overwrite_an_existing_report(stub_run_eval, tmp_path, monkeypatch):
+    from taxcite import eval_harness as eh
+
+    report_path = tmp_path / "report.json"
+    report_path.write_text('{"metrics": "the good baseline"}')
+
+    monkeypatch.setattr(
+        eh, "_per_sample_metrics", lambda scores: [{"faithfulness": None}]
+    )
+    stub_run_eval["answers"] = {"Can I deduct?": ("Yes.", ["ctx"])}
+    dataset = _dataset(tmp_path, [{"question": "Can I deduct?", "ground_truth": "Yes."}])
+
+    with pytest.raises(ValueError, match="not publishable"):
+        eh.run_eval(dataset_path=dataset, report_path=report_path)
+
+    # check_coverage runs before the write for exactly this reason: a run whose
+    # judges mostly did not answer must not replace a good baseline with its
+    # own thin numbers.
+    assert report_path.read_text() == '{"metrics": "the good baseline"}'
+
+
+@pytest.fixture
+def fake_judge_libs(monkeypatch):
+    """Stand in for the eval extra's langchain packages.
+
+    These tests can prove which callbacks and parsers *this* code attaches.
+    They cannot prove langchain accepts those keyword arguments, because the
+    real classes are not installed on a dev sync. The wiring is still worth
+    pinning: without the JudgeCostCap callback the judge is unmetered, and the
+    committed baseline's judge cost was $5.22 over 655 calls.
+    """
+    import sys
+    import types
+
+    built = {}
+
+    class _ChatAnthropic:
+        def __init__(self, **kwargs):
+            built["chat"] = kwargs
+
+    class _Embeddings:
+        def __init__(self, **kwargs):
+            built["embeddings"] = kwargs
+
+    class _LLMWrapper:
+        def __init__(self, **kwargs):
+            built["wrapper"] = kwargs
+
+    class _EmbWrapper:
+        def __init__(self, inner):
+            built["emb_wrapper"] = inner
+
+    mods = {
+        "langchain_anthropic": {"ChatAnthropic": _ChatAnthropic},
+        "langchain_voyageai": {"VoyageAIEmbeddings": _Embeddings},
+        "ragas.llms": {"LangchainLLMWrapper": _LLMWrapper},
+        "ragas.embeddings": {"LangchainEmbeddingsWrapper": _EmbWrapper},
+    }
+    for name, attrs in mods.items():
+        mod = types.ModuleType(name)
+        for attr, value in attrs.items():
+            setattr(mod, attr, value)
+        monkeypatch.setitem(sys.modules, name, mod)
+    monkeypatch.setitem(sys.modules, "ragas", types.ModuleType("ragas"))
+    return built
+
+
+def test_the_judge_carries_the_cost_cap_and_the_finish_parser(fake_judge_libs, monkeypatch):
+    from taxcite.eval_harness import JudgeCostCap, _judge_llm, judge_finished
+
+    monkeypatch.setattr("taxcite.eval_harness._repair_generations", lambda w: w)
+    monkeypatch.setenv("ANTHROPIC_MODEL", "claude-sonnet-4-6")
+
+    _judge_llm()
+
+    chat = fake_judge_libs["chat"]
+    # temperature 0 is what makes a re-run comparable, and an unmetered judge
+    # is the one cost in this project with no ceiling on it.
+    assert chat["temperature"] == 0
+    assert any(isinstance(cb, JudgeCostCap) for cb in chat["callbacks"])
+    assert fake_judge_libs["wrapper"]["is_finished_parser"] is judge_finished
+
+
+def test_the_judge_embeds_with_voyage_like_retrieval_does(fake_judge_libs):
+    from taxcite.eval_harness import _judge_embeddings
+
+    _judge_embeddings()
+
+    # answer_relevancy embeds a generated question and compares it to the
+    # original, so measuring distance with a different model than retrieval
+    # uses would score a different geometry than the one being evaluated.
+    assert fake_judge_libs["embeddings"] == {"model": "voyage-3"}
+
+
+def test_score_with_ragas_passes_our_own_judge_and_embeddings(monkeypatch):
+    import sys
+    import types
+
+    from taxcite import eval_harness as eh
+
+    called = {}
+
+    class _Dataset:
+        @staticmethod
+        def from_list(records):
+            called["records"] = records
+            return "dataset"
+
+    def _evaluate(dataset, metrics, llm, embeddings):
+        called.update(dataset=dataset, metrics=metrics, llm=llm, embeddings=embeddings)
+        return "result"
+
+    datasets_mod = types.ModuleType("datasets")
+    datasets_mod.Dataset = _Dataset
+    ragas_mod = types.ModuleType("ragas")
+    ragas_mod.evaluate = _evaluate
+    metrics_mod = types.ModuleType("ragas.metrics")
+    for name in ("faithfulness", "answer_relevancy", "context_precision"):
+        setattr(metrics_mod, name, f"metric:{name}")
+
+    monkeypatch.setitem(sys.modules, "datasets", datasets_mod)
+    monkeypatch.setitem(sys.modules, "ragas", ragas_mod)
+    monkeypatch.setitem(sys.modules, "ragas.metrics", metrics_mod)
+    monkeypatch.setattr(eh, "_judge_llm", lambda: "our-judge")
+    monkeypatch.setattr(eh, "_judge_embeddings", lambda: "our-embeddings")
+
+    assert eh._score_with_ragas([{"user_input": "q"}]) == "result"
+
+    # Both have to be passed. Left unset, evaluate builds an OpenAI client and
+    # fails on auth, which is a third provider this project neither configures
+    # nor needs, and that failure is the whole reason they are explicit.
+    assert called["llm"] == "our-judge"
+    assert called["embeddings"] == "our-embeddings"
+    assert called["metrics"] == [
+        "metric:faithfulness",
+        "metric:answer_relevancy",
+        "metric:context_precision",
+    ]
