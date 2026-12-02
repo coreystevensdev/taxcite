@@ -85,17 +85,27 @@ target-version = "py312"
 source = ["src/taxcite"]
 
 [tool.coverage.report]
-# Ratchet, not target. Measured 2026-12-01 with the same invocation CI uses:
-# 82.82% of statements, 157 passed and 3 skipped. The floor is a point under
-# that actual rather than under the rounded display, so a real drop fails and
-# normal movement does not.
+# Ratchet, not target, and set from what CI measures rather than what a local
+# run does. Those differ here and will keep differing:
 #
-# fail_under lives here rather than as a CI flag so a local pytest --cov
-# enforces the same number.
+#   local, --all-extras   82.82%   157 passed, 3 skipped
+#   local, --extra dev    82.48%   155 passed, 5 skipped
+#   CI,    --extra dev    78.94%   153 passed, 7 skipped
+#
+# CI installs --extra dev, so the two eval_harness tests needing pandas skip.
+# And the four test_parse.py tests are skipped by their own pytestmark unless
+# data/raw/p936.pdf is cached, which it is not on a runner: they read a real
+# IRS publication because the two-column bug they cover does not reproduce in a
+# hand-built PDF. That leaves parse.py at 30.61% in CI against far more locally.
+#
+# So the floor is a point under 78.94 and not under the 82.82 a local run
+# reports. Measured 2026-12-01.
+#
 # precision 2 is load-bearing, not cosmetic. coverage.py compares fail_under
 # against the total rounded to `precision` places, so at the default 0 a floor
-# of N only fires below N minus 0.5: a measured 93.68% printed "FAIL ... not reached"
-# and still exited 0. Two places makes the comparison mean what the number says.
+# of N only fires below N minus 0.5: a measured 93.68% against 94 printed
+# "FAIL ... not reached" and still exited 0. Two places makes the comparison
+# mean what the number says.
 precision = 2
-fail_under = 81
+fail_under = 77
 show_missing = true
