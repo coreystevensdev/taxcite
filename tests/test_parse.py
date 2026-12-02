@@ -15,15 +15,34 @@ tests/fixtures/p936-first-11-pages.pdf is the first 11 pages of p936 with images
 stripped, which is half the bytes of the full publication and preserves every
 text object and coordinate the parser reads. 11 pages because the assertions need
 page index 4 for the two-column case and a single-column page, which is index 6.
-Derived with pypdf:
 
-    r = PdfReader("data/raw/p936.pdf"); w = PdfWriter()
+Read this before trying to regenerate it. The fixture comes from the revision
+cached on 2026-07-04 at data/raw/p936.pdf, 1353191 bytes, sha256
+a4ef802b92ddd40ce2d00331b5012834dd274fd6ce74624586a1ea7dc31c32de. That path is a
+leftover from before Publication.filename put the tax year in the cache name, so
+fetch_publication does not write it any more and a fresh ingest will not produce
+it. The current corpus file is data/raw/p936--2024.pdf, a later revision, and
+these assertions do not hold against it: the IRS reflowed the pub, so the
+sentence on page 5 moved, index 4 has no mid-page gutter, and the single-column
+pages are 2, 5 and 10 instead of 6. Regenerating from the current file produces a
+fixture that fails four of these five tests.
+
+Which is the argument for pinning rather than fetching, now with evidence: had
+these tests fetched p936 live they would be failing today, and it would read as
+a parser regression rather than an upstream reflow.
+
+Derived with pypdf 7.x from that 2026-07-04 file:
+
+    r = PdfReader(src); w = PdfWriter()
     for i in range(11): w.add_page(r.pages[i])
     for page in w.pages: page.replace_contents(page.get_contents())
     w.remove_images(); w.compress_identical_objects()
 
-source   sha256 a4ef802b92ddd40ce2d00331b5012834dd274fd6ce74624586a1ea7dc31c32de
 fixture  sha256 a12598acb4201e1b8749d0c4110420626b52d206bf287c2eba84e81a073d190e
+
+If this fixture ever has to be replaced, the honest move is to pick a page in
+whatever revision is current, re-derive, and rewrite the assertions to match it,
+rather than hunting for the old file.
 """
 
 from __future__ import annotations
