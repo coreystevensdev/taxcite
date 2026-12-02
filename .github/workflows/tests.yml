@@ -85,7 +85,7 @@ jobs:
         run: uv run --frozen ruff check --select F,E4,E7,E9 src/ tests/
 
       - name: Run tests
-        run: uv run --frozen pytest tests/ -v --tb=short -x
+        run: uv run --frozen pytest tests/ -v --tb=short -x --cov
 
 
       - name: README test count matches what pytest collects

@@ -30,3 +30,6 @@ docs/superpowers/
 .DS_Store
 
 .claude/
+
+# pytest-cov writes this on every --cov run
+.coverage
