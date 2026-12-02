@@ -94,13 +94,42 @@ source = ["src/taxcite"]
 
 [tool.coverage.report]
 # Ratchet, not target. Measured 2026-12-01 with the invocation and the extras CI
-# uses: 97.61% across 211 passed and 3 skipped tests, 0 partial branches left.
+# uses: 100.00%. 220 passed and 3 skipped locally, 223 passed in CI, where
+# DATABASE_URL points at a real pgvector and the integration tests run.
 #
 # That is lower than the 82.37% this reported before branch = true, and the
 # coverage did not move. Statements alone scored a half-taken conditional as
 # covered; the combined figure does not. So the floor came down with it, which is
 # the honest direction when the measurement gets stricter rather than the code
 # getting worse.
+#
+# Reaching 100 immediately caught something a floor of 97 would have hidden:
+# the lifespan's `if os.getenv("DATABASE_URL")` arcs were covered by accident
+# in both directions and by neither environment on its own. Locally the var is
+# unset, so every TestClient start took the false side and monkeypatch tests
+# supplied the true one. CI sets it for the pgvector service, so the true side
+# always ran and nothing took the false one. Same code, 100% here and 99.82%
+# there. The fix is a test that unsets the var explicitly, which makes the
+# coverage independent of whatever the environment happens to provide.
+#
+# Verified by reproducing CI rather than reasoning about it: a local
+# pgvector/pgvector:pg16 container with DATABASE_URL pointed at it gives 223
+# passed and 100.00%, db.py and server.py both at 100.
+#
+# At 100% with branch coverage on, every statement and both sides of every
+# conditional. The floor is 100 to match, which is a policy and not just a
+# number: from here, any new line without a test fails CI, and a line that
+# genuinely cannot be tested needs an explicit pragma rather than a quiet
+# shortfall. That is the intent. Lower it deliberately if it ever gets in the
+# way, rather than letting a pragma stand in for a decision.
+#
+# The last four files were 16 lines and one of them mattered. /ask/resume
+# carries its own copy of /ask's BadRequestError handler and only the /ask copy
+# had a test, so an exhausted balance discovered at the approval step returned
+# a bare Internal Server Error to a visitor who had already approved, and never
+# set the flag /status reads. Both halves are tested now: the 503 with the
+# credit message, and a malformed request keeping the 500 it always had rather
+# than being relabelled a billing problem.
 #
 # eval_harness.py 73.1% to 100%. Four things there are worth more than the
 # number. run_eval's records use ragas 0.4's column names, and the old
@@ -164,5 +193,5 @@ precision = 2
 # pytest imports __main__ rather than running it, so the module guard's body
 # cannot execute under any test and the line otherwise reads as a real gap.
 exclude_also = ["if __name__ == .__main__.:"]
-fail_under = 97
+fail_under = 100
 show_missing = true

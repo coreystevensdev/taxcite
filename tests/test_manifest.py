@@ -36,3 +36,24 @@ def test_tax_year_is_overridable(monkeypatch):
 def test_every_publication_has_a_distinct_pinned_url():
     urls = [p.url for p in manifest.CORPUS]
     assert len(urls) == len(set(urls)) == 14
+
+
+def test_get_publication_finds_a_pub_by_id():
+    from taxcite.manifest import get_publication
+
+    assert get_publication("p936").title == "Home Mortgage Interest Deduction"
+
+
+def test_an_unknown_pub_id_lists_what_the_corpus_holds():
+    import pytest
+
+    from taxcite.manifest import CORPUS, get_publication
+
+    with pytest.raises(KeyError) as exc:
+        get_publication("p999")
+
+    # Reached from `taxcite ingest p999`, where a typo is the likely cause, so
+    # the message carries the whole corpus rather than only the rejection.
+    message = str(exc.value)
+    assert "p999" in message
+    assert all(p.pub_id in message for p in CORPUS)
