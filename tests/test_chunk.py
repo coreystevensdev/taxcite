@@ -58,3 +58,51 @@ class TestChunkPages:
         huge = "q" * (TARGET_CHARS * 2)
         chunks = chunk_pages("p17", [page(1, "small intro.", huge, "small outro.")])
         assert any(huge in c.text for c in chunks)
+
+
+def test_every_tail_carries_something_the_previous_chunk_lacks():
+    from taxcite.chunk import MIN_CHARS
+
+    # The invariant that makes a pure-overlap guard unnecessary. Two pages that
+    # pack past the target so a flush happens, then a short trailing paragraph.
+    big = "A" * (TARGET_CHARS - 50)
+    short_tail = "B" * (MIN_CHARS - 20)
+    pages = [Page(number=1, text=f"{big}\n\n{short_tail}\n\n{'C' * 300}")]
+
+    chunks = chunk_pages("p936", pages)
+
+    assert len(chunks) > 1
+    for prev, tail in zip(chunks, chunks[1:], strict=False):
+        assert tail.text != prev.text
+        assert tail.text not in prev.text
+
+
+def test_a_short_tail_still_survives_as_the_only_chunk():
+    # Same shortness, but nothing preceded it, so dropping it would lose the
+    # document's only text.
+    pages = [Page(number=1, text="C" * 40)]
+
+    chunks = chunk_pages("p936", pages)
+
+    assert len(chunks) == 1
+    assert chunks[0].text == "C" * 40
+
+
+def test_pack_lines_skips_blank_lines_inside_an_oversized_block():
+    from taxcite.chunk import MAX_PARAGRAPH_CHARS, _pack_lines
+
+    block = "\n".join(["x" * 100, "", "   ", "y" * 100])
+
+    pieces = _pack_lines(block)
+
+    # A PDF column often arrives with stray blank lines. Keeping them would
+    # spend the paragraph budget on nothing.
+    assert pieces == ["\n".join(["x" * 100, "y" * 100])]
+    assert all(line.strip() for p in pieces for line in p.splitlines())
+    assert len(pieces[0]) <= MAX_PARAGRAPH_CHARS
+
+
+def test_pack_lines_on_nothing_but_blank_lines_returns_nothing():
+    from taxcite.chunk import _pack_lines
+
+    assert _pack_lines("\n\n   \n") == []

@@ -1,4 +1,5 @@
 """Tests for the FastAPI server endpoints."""
+
 from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
@@ -22,7 +23,9 @@ _VALID_THREAD_ID = "123e4567-e89b-12d3-a456-426614174000"
 
 
 def _bad_request(message: str) -> "anthropic.BadRequestError":
-    response = httpx.Response(400, request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"))
+    response = httpx.Response(
+        400, request=httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+    )
     return anthropic.BadRequestError(message, response=response, body=None)
 
 
@@ -104,7 +107,9 @@ class TestAsk:
     def test_returns_awaiting_review_when_graph_interrupted(self):
         from taxcite.chunk import Chunk
 
-        fake_chunk = Chunk(pub_id="p936", ordinal=0, first_page=1, last_page=2, text="Mortgage interest rules.")
+        fake_chunk = Chunk(
+            pub_id="p936", ordinal=0, first_page=1, last_page=2, text="Mortgage interest rules."
+        )
         mock = _mock_graph(interrupted=True, chunks=[fake_chunk])
         with patch("taxcite.server._graph", mock):
             client = TestClient(app)
@@ -332,10 +337,12 @@ class TestIngestThread:
         # connection in a finally, and a real pool refuses a MagicMock with
         # "trying to put unkeyed connection". This passed only while nothing
         # earlier in the session had opened a pool.
-        with patch.dict(server._ingest, {}, clear=True), \
-                patch("taxcite.db.get_connection") as mock_conn, \
-                patch("taxcite.db.release_connection"), \
-                patch("taxcite.fetch.fetch_publication", side_effect=RuntimeError("HTTP 404 from IRS")):
+        with (
+            patch.dict(server._ingest, {}, clear=True),
+            patch("taxcite.db.get_connection") as mock_conn,
+            patch("taxcite.db.release_connection"),
+            patch("taxcite.fetch.fetch_publication", side_effect=RuntimeError("HTTP 404 from IRS")),
+        ):
             mock_conn.return_value = MagicMock()
             server._run_ingest_thread()
 
@@ -347,8 +354,14 @@ class TestIngestThread:
     def test_status_surfaces_error(self):
         from taxcite import server
 
-        with patch.dict(server._ingest, {"state": "error", "stage": "p17", "error": "RuntimeError: boom"}, clear=True), \
-                patch("taxcite.server.os.getenv", return_value=None):
+        with (
+            patch.dict(
+                server._ingest,
+                {"state": "error", "stage": "p17", "error": "RuntimeError: boom"},
+                clear=True,
+            ),
+            patch("taxcite.server.os.getenv", return_value=None),
+        ):
             client = TestClient(app)
             resp = client.get("/status")
 
@@ -413,7 +426,9 @@ class TestIngestThread:
             patch("taxcite.db.get_connection", return_value=conn),
             patch("taxcite.db.release_connection"),
             patch("taxcite.db.upsert_chunk"),
-            patch("taxcite.db.prune_chunks", side_effect=psycopg2.OperationalError("connection reset")),
+            patch(
+                "taxcite.db.prune_chunks", side_effect=psycopg2.OperationalError("connection reset")
+            ),
         ):
             server._run_ingest_thread()
 
@@ -443,7 +458,11 @@ class TestAskResume:
         # First get_state call: graph is interrupted; second: completed.
         completed_snapshot = MagicMock()
         completed_snapshot.next = ()
-        completed_snapshot.values = {**_BASE_STATE, "answer": "Deductible under Pub 936.", "citations": []}
+        completed_snapshot.values = {
+            **_BASE_STATE,
+            "answer": "Deductible under Pub 936.",
+            "citations": [],
+        }
 
         interrupted_snapshot = MagicMock()
         interrupted_snapshot.next = ("human_review",)
@@ -495,7 +514,9 @@ class TestAskResume:
 
         with patch("taxcite.server._graph", mock):
             client = TestClient(app)
-            resp = client.post("/ask/resume", json={"thread_id": _VALID_THREAD_ID, "approved": True})
+            resp = client.post(
+                "/ask/resume", json={"thread_id": _VALID_THREAD_ID, "approved": True}
+            )
 
         assert resp.status_code == 503
         assert "usage limits" in resp.json()["detail"]
@@ -512,7 +533,9 @@ class TestAskResume:
 
         with patch("taxcite.server._graph", mock):
             client = TestClient(app)
-            resp = client.post("/ask/resume", json={"thread_id": _VALID_THREAD_ID, "approved": True})
+            resp = client.post(
+                "/ask/resume", json={"thread_id": _VALID_THREAD_ID, "approved": True}
+            )
 
         assert resp.status_code == 503
         assert "Database unavailable" in resp.json()["detail"]
@@ -527,7 +550,9 @@ class TestAskResume:
 
         with patch("taxcite.server._graph", mock):
             client = TestClient(app)
-            resp = client.post("/ask/resume", json={"thread_id": _VALID_THREAD_ID, "approved": True})
+            resp = client.post(
+                "/ask/resume", json={"thread_id": _VALID_THREAD_ID, "approved": True}
+            )
 
         assert resp.status_code == 500
 
@@ -565,8 +590,12 @@ class TestRateLimit:
             with patch("taxcite.server._graph", mock):
                 client = TestClient(app)
                 for _ in range(20):  # exhaust the 20/minute limit
-                    client.post("/ask/resume", json={"thread_id": _VALID_THREAD_ID, "approved": True})
-                resp = client.post("/ask/resume", json={"thread_id": _VALID_THREAD_ID, "approved": True})
+                    client.post(
+                        "/ask/resume", json={"thread_id": _VALID_THREAD_ID, "approved": True}
+                    )
+                resp = client.post(
+                    "/ask/resume", json={"thread_id": _VALID_THREAD_ID, "approved": True}
+                )
         finally:
             app.state.limiter = original
 
@@ -616,3 +645,118 @@ class TestCreditExhaustionDetection:
 
         assert _is_credit_exhausted(_bad_request("Your credit balance is too low."))
         assert not _is_credit_exhausted(_bad_request("overloaded"))
+
+
+def test_eval_report_404s_when_the_file_is_absent(monkeypatch, tmp_path):
+    # TAXCITE_EVAL_REPORT is the first candidate, not a hard override: a path
+    # that does not exist falls through to the repo copy, which does. So the
+    # locator itself is what has to be pointed at nothing here. The route's job
+    # is a 404 rather than a 500 off a FileResponse on a missing file.
+    monkeypatch.setattr("taxcite.server._find_report", lambda: tmp_path / "nope.json")
+
+    with TestClient(app) as client:
+        resp = client.get("/eval/report.json")
+
+    assert resp.status_code == 404
+    assert resp.json()["detail"] == "eval report not found"
+
+
+def test_configure_telemetry_wires_otel_when_an_endpoint_is_set(monkeypatch):
+    from fastapi import FastAPI
+
+    from taxcite.server import _configure_telemetry
+
+    instrumented = []
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4317")
+    monkeypatch.setattr(
+        "opentelemetry.instrumentation.fastapi.FastAPIInstrumentor.instrument_app",
+        classmethod(lambda cls, app, **kw: instrumented.append(app)),
+    )
+
+    fresh = FastAPI()
+    _configure_telemetry(fresh)
+
+    # Constructing the exporter must not reach the collector: a down Jaeger
+    # cannot be allowed to block startup.
+    assert instrumented == [fresh]
+
+
+def test_configure_telemetry_is_a_no_op_without_an_endpoint(monkeypatch):
+    from fastapi import FastAPI
+
+    from taxcite.server import _configure_telemetry
+
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
+    touched = []
+    monkeypatch.setattr(
+        "opentelemetry.instrumentation.fastapi.FastAPIInstrumentor.instrument_app",
+        classmethod(lambda cls, app, **kw: touched.append(app)),
+    )
+
+    _configure_telemetry(FastAPI())
+
+    assert touched == []
+
+
+def _stub_db(monkeypatch, chunk_counts):
+    """Stand in for every db call the lifespan makes, so nothing opens a socket."""
+    calls = {"migrated": 0, "released": 0, "closed": 0}
+    conn = MagicMock()
+
+    monkeypatch.setattr("taxcite.db.get_connection", lambda: conn)
+    monkeypatch.setattr(
+        "taxcite.db.run_migration", lambda c: calls.__setitem__("migrated", calls["migrated"] + 1)
+    )
+    monkeypatch.setattr("taxcite.db.count_chunks", lambda c: chunk_counts)
+    monkeypatch.setattr(
+        "taxcite.db.release_connection",
+        lambda c: calls.__setitem__("released", calls["released"] + 1),
+    )
+    monkeypatch.setattr(
+        "taxcite.db.close_pool", lambda: calls.__setitem__("closed", calls["closed"] + 1)
+    )
+    return calls
+
+
+def test_cold_start_migrates_and_starts_ingest_on_an_empty_corpus(monkeypatch):
+    import threading as _threading
+
+    from taxcite import server as srv
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://nobody@localhost/nothing")
+    monkeypatch.setenv("VOYAGE_API_KEY", "test-key")
+    calls = _stub_db(monkeypatch, chunk_counts={})
+
+    started = _threading.Event()
+    monkeypatch.setattr(srv, "_run_ingest_thread", started.set)
+
+    with TestClient(app):
+        pass
+
+    # The whole point of backgrounding this: /health answers 200 immediately so
+    # Render's healthcheck does not time out while the corpus loads.
+    assert started.wait(timeout=5.0), "ingest thread never ran"
+    assert calls["migrated"] == 1
+    assert calls["released"] == 1
+    assert calls["closed"] == 1
+
+
+def test_cold_start_with_a_populated_corpus_starts_no_ingest(monkeypatch):
+    from taxcite import server as srv
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://nobody@localhost/nothing")
+    monkeypatch.setenv("VOYAGE_API_KEY", "test-key")
+    calls = _stub_db(monkeypatch, chunk_counts={"p936": 120})
+
+    ran = []
+    monkeypatch.setattr(srv, "_run_ingest_thread", lambda: ran.append(1))
+
+    with TestClient(app):
+        pass
+
+    # Re-ingesting on every restart would spend the whole Voyage budget on a
+    # corpus that is already there.
+    assert ran == []
+    assert srv._ingest["state"] == "ready"
+    assert calls["migrated"] == 1
+    assert calls["closed"] == 1

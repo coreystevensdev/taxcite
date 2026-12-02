@@ -3352,6 +3352,7 @@ dependencies = [
 
 [package.optional-dependencies]
 dev = [
+    { name = "pandas" },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-httpx" },
@@ -3380,6 +3381,7 @@ requires-dist = [
     { name = "opentelemetry-exporter-otlp-proto-grpc", specifier = ">=1.25" },
     { name = "opentelemetry-instrumentation-fastapi", specifier = ">=0.46b0" },
     { name = "opentelemetry-sdk", specifier = ">=1.25" },
+    { name = "pandas", marker = "extra == 'dev'", specifier = ">=2" },
     { name = "pdfplumber", specifier = ">=0.11" },
     { name = "pgvector", specifier = ">=0.4" },
     { name = "psycopg2-binary", specifier = ">=2.9" },

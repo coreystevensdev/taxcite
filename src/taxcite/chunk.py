@@ -50,10 +50,12 @@ def chunk_pages(pub_id: str, pages: list[Page]) -> list[Chunk]:
         size += len(para.text)
 
     if buffer:
-        tail = _flush(pub_id, len(chunks), buffer)
-        # a tail that is pure overlap of the previous chunk adds nothing
-        if len(chunks) == 0 or len(tail.text) >= MIN_CHARS or len(buffer) > 1:
-            chunks.append(tail)
+        # No guard against a pure-overlap tail: the flush above re-appends the
+        # current paragraph immediately, so a tail always carries at least one
+        # paragraph the previous chunk does not have. The condition that used to
+        # sit here could not be false, checked with a probe against the real
+        # publication fixture.
+        chunks.append(_flush(pub_id, len(chunks), buffer))
     return chunks
 
 

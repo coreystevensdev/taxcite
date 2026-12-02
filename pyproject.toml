@@ -34,6 +34,11 @@ dev = [
   "pytest-httpx>=0.34",
   "ruff>=0.16,<0.18",
   "pytest-cov>=5",
+  # _per_sample_metrics takes a real DataFrame apart, so its tests importorskip
+  # pandas. It arrives transitively with the eval extra, and tests.yml syncs
+  # dev only, so without this line those two tests skip in CI as well as
+  # locally and have never run anywhere.
+  "pandas>=2",
 ]
 eval = [
   "ragas>=0.2",
@@ -89,13 +94,35 @@ source = ["src/taxcite"]
 
 [tool.coverage.report]
 # Ratchet, not target. Measured 2026-12-01 with the invocation and the extras CI
-# uses: 80.24% across 155 passed and 5 skipped tests, 196 branches of which 20 are partial.
+# uses: 86.24% across 179 passed and 3 skipped tests, 0 partial branches left.
 #
 # That is lower than the 82.37% this reported before branch = true, and the
 # coverage did not move. Statements alone scored a half-taken conditional as
 # covered; the combined figure does not. So the floor came down with it, which is
 # the honest direction when the measurement gets stricter rather than the code
 # getting worse.
+#
+# Zero partial branches as of 2026-12-02, down from 20. agent.py, chunk.py,
+# db.py and parse.py are at 100%.
+#
+# Two findings outranked the partials. The dev extra now carries pandas: two
+# tests in test_eval_harness importorskip it, it arrives transitively with the
+# eval extra, and tests.yml syncs dev only, so those two had never run in any
+# workflow. weekly-eval.yml does install eval but runs no pytest step.
+#
+# And chunk_pages lost a guard that could not fire. Its comment claimed to drop
+# a tail that was pure overlap of the previous chunk, but the loop re-appends
+# the current paragraph immediately after a flush, so a tail always carries
+# something new. Probed against the real publication fixture: zero hits in the
+# whole suite, against 18 for the inverted control.
+#
+# Two mutations survive on purpose, both redundant fast paths that no input
+# separates from a later return:
+#   repair_json_escapes' `candidate == text` early return. The try/except below
+#     it returns text on a failed parse anyway.
+#   _gutter_x's `len(search) < 2`. That is only true when left == right, and
+#     then typical is the median of one value, so the density check below
+#     always returns None too.
 #
 # fail_under lives here rather than as a CI flag so a local pytest --cov enforces
 # the same number. Deterministic across runs, unlike tellsight's web package, so
@@ -107,5 +134,9 @@ source = ["src/taxcite"]
 # "FAIL ... not reached" and still exited 0. Two places makes the comparison mean
 # what the number says.
 precision = 2
-fail_under = 79
+
+# pytest imports __main__ rather than running it, so the module guard's body
+# cannot execute under any test and the line otherwise reads as a real gap.
+exclude_also = ["if __name__ == .__main__.:"]
+fail_under = 86
 show_missing = true

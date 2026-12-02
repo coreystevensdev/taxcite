@@ -107,7 +107,9 @@ def test_get_connection_creates_pool_once_and_acquires_from_it(monkeypatch):
     pool_instance = MagicMock()
     pool_instance.getconn.return_value = conn
     with (
-        patch("taxcite.db.psycopg2.pool.ThreadedConnectionPool", return_value=pool_instance) as MockPool,
+        patch(
+            "taxcite.db.psycopg2.pool.ThreadedConnectionPool", return_value=pool_instance
+        ) as MockPool,
         patch("taxcite.db.register_vector") as mock_register,
     ):
         result = db_module.get_connection()
@@ -155,3 +157,42 @@ def test_close_pool_closes_all_connections_and_clears_singleton(monkeypatch):
 
     pool_instance.closeall.assert_called_once()
     assert db_module._pool is None
+
+
+def test_close_pool_is_safe_before_any_pool_exists(monkeypatch):
+    from taxcite import db
+
+    monkeypatch.setattr(db, "_pool", None)
+    # Called from the shutdown hook, which runs whether or not a request ever
+    # borrowed a connection.
+    db.close_pool()
+    assert db._pool is None
+
+
+def test_get_pool_rechecks_after_taking_the_lock(monkeypatch):
+    from taxcite import db
+
+    monkeypatch.setattr(db, "_pool", None)
+    built = []
+
+    class _LockThatLosesTheRace:
+        """Stands in for another thread finishing the build while we waited."""
+
+        def __enter__(self):
+            db._pool = "pool-from-the-other-thread"
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def should_not_be_called(*args, **kwargs):
+        built.append(args)
+        return "second-pool"
+
+    monkeypatch.setattr(db, "_pool_lock", _LockThatLosesTheRace())
+    monkeypatch.setattr(db.psycopg2.pool, "ThreadedConnectionPool", should_not_be_called)
+
+    assert db._get_pool() == "pool-from-the-other-thread"
+    # Without the second check this opens a whole extra pool of connections,
+    # and the first one is then unreachable and never closed.
+    assert built == []
