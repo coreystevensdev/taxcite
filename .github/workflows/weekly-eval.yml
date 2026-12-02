@@ -100,9 +100,15 @@ jobs:
           python-version: "3.12"
       # From the lock, like tests.yml. The eval extra is what pulls ragas and the
       # two judge packages, which the serving image deliberately no longer has.
-      - run: |
-          pip install --quiet uv
-          uv sync --locked --extra dev --extra eval
+      # setup-uv reading pyproject rather than `pip install uv`, which took
+      # whatever was latest that morning. The floor lives in [tool.uv]
+      # required-version, so one declaration binds CI and a local checkout alike.
+      - uses: astral-sh/setup-uv@v10
+        with:
+          version-file: pyproject.toml
+          enable-cache: true
+
+      - run: uv sync --locked --extra dev --extra eval
 
       - name: Ingest the pinned corpus
         run: uv run --frozen python -m taxcite ingest
