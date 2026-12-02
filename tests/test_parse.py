@@ -16,22 +16,23 @@ stripped, which is half the bytes of the full publication and preserves every
 text object and coordinate the parser reads. 11 pages because the assertions need
 page index 4 for the two-column case and a single-column page, which is index 6.
 
-Read this before trying to regenerate it. The fixture comes from the revision
-cached on 2026-07-04 at data/raw/p936.pdf, 1353191 bytes, sha256
-a4ef802b92ddd40ce2d00331b5012834dd274fd6ce74624586a1ea7dc31c32de. That path is a
-leftover from before Publication.filename put the tax year in the cache name, so
-fetch_publication does not write it any more and a fresh ingest will not produce
-it. The current corpus file is data/raw/p936--2024.pdf, a later revision, and
-these assertions do not hold against it: the IRS reflowed the pub, so the
-sentence on page 5 moved, index 4 has no mid-page gutter, and the single-column
-pages are 2, 5 and 10 instead of 6. Regenerating from the current file produces a
-fixture that fails four of these five tests.
+Read this before trying to regenerate it. The source is not in the repo and not
+available upstream, so there is deliberately no path named here: it was a p936
+revision cached 2026-07-04, 1353191 bytes, sha256
+a4ef802b92ddd40ce2d00331b5012834dd274fd6ce74624586a1ea7dc31c32de, and the IRS has
+since replaced it. Identify it by that hash if a copy turns up.
 
-Which is the argument for pinning rather than fetching, now with evidence: had
-these tests fetched p936 live they would be failing today, and it would read as
-a parser regression rather than an upstream reflow.
+The corpus file an ingest produces today is a later revision and these assertions
+do not hold against it. Measured: the sentence on page 5 moved, index 4 has no
+mid-page gutter, and the single-column pages are 2, 5 and 10 instead of 6.
+Regenerating from the current publication yields a fixture that fails four of
+these five tests.
 
-Derived with pypdf 7.x from that 2026-07-04 file:
+Which is the argument for pinning rather than fetching, now with evidence rather
+than prediction: had these tests fetched p936 live they would be failing today,
+and it would read as a parser regression instead of an upstream reflow.
+
+Derived with pypdf 7.x:
 
     r = PdfReader(src); w = PdfWriter()
     for i in range(11): w.add_page(r.pages[i])
@@ -40,9 +41,9 @@ Derived with pypdf 7.x from that 2026-07-04 file:
 
 fixture  sha256 a12598acb4201e1b8749d0c4110420626b52d206bf287c2eba84e81a073d190e
 
-If this fixture ever has to be replaced, the honest move is to pick a page in
-whatever revision is current, re-derive, and rewrite the assertions to match it,
-rather than hunting for the old file.
+So do not go looking for the old file. If this fixture has to be replaced, pick a
+two-column page in whatever revision is current, re-derive, and rewrite the
+assertions to match it.
 """
 
 from __future__ import annotations
