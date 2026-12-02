@@ -33,6 +33,7 @@ dev = [
   "pytest>=8",
   "pytest-httpx>=0.34",
   "ruff>=0.16,<0.18",
+  "pytest-cov>=5",
 ]
 eval = [
   "ragas>=0.2",
@@ -79,3 +80,22 @@ testpaths = ["tests"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+
+[tool.coverage.run]
+source = ["src/taxcite"]
+
+[tool.coverage.report]
+# Ratchet, not target. Measured 2026-12-01 with the same invocation CI uses:
+# 82.82% of statements, 157 passed and 3 skipped. The floor is a point under
+# that actual rather than under the rounded display, so a real drop fails and
+# normal movement does not.
+#
+# fail_under lives here rather than as a CI flag so a local pytest --cov
+# enforces the same number.
+# precision 2 is load-bearing, not cosmetic. coverage.py compares fail_under
+# against the total rounded to `precision` places, so at the default 0 a floor
+# of N only fires below N minus 0.5: a measured 93.68% printed "FAIL ... not reached"
+# and still exited 0. Two places makes the comparison mean what the number says.
+precision = 2
+fail_under = 81
+show_missing = true
