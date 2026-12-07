@@ -11,6 +11,13 @@ Ask a US tax question, get an answer that names the IRS publication and page it 
 
 It is a retrieval-augmented generation pipeline over 14 IRS publications, with a human approval step before an answer is generated. Answer quality is measured rather than asserted: a Ragas harness scores faithfulness, answer relevancy and context precision over 50 questions, and the per-question scores are committed alongside the aggregates. 223 tests (pytest).
 
+## Engineering at a glance
+
+- RAG over 14 IRS publications; pgvector retrieval and cross-encoder reranking (24 to 8).
+- LangGraph human approval before generation; structured publication and page citations.
+- Reported 50-question evaluation: 0.959 faithfulness, 0.865 context precision, 0.646 answer relevancy.
+- [Per-question results](eval/report.json) document quality and trade-offs.
+
 ## Problem
 
 IRS publications contain the authoritative answers to most individual tax questions, but they are long, cross-referenced PDFs spread across dozens of documents. Searching them returns pages, not answers. A taxpayer asking "can I deduct mortgage interest on a second home?" has to read Pub 936 end to end to find out.
