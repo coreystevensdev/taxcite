@@ -7,6 +7,8 @@ TaxCite is a retrieval-augmented generation application for US tax research. It 
 
 [Live demo](https://taxcite.coreystevens.dev/)
 
+The public demo opens on the 50-question evaluation, with retrieved passages, answers and individual scores.
+
 ## Architecture
 
 ```mermaid
@@ -19,7 +21,7 @@ flowchart TD
     F --> G["{status: complete, answer,\ncitations: [{pub_id, first_page, last_page}]}"]
 ```
 
-The LangGraph state machine has five nodes with two conditional edges. `retrieve` routes to `human_review` when chunks are found, or `no_documents` when the corpus has nothing. `human_review` calls `interrupt()` to pause the graph for human approval of the retrieved excerpts; the graph saves its checkpoint to `MemorySaver`, the server returns an intermediate response with the chunks preview, and `POST /ask/resume` resumes from the saved checkpoint with the human's decision. `generate_answer` forces a structured tool call so citations are always machine-readable rather than extracted from prose.
+The graph pauses after retrieval using `interrupt()` and saves its state in `MemorySaver`. The client reviews the excerpts and submits a decision to `/ask/resume`. Approved requests generate an answer through a structured tool call with machine-readable citations.
 
 ## Routes
 
@@ -32,18 +34,16 @@ The LangGraph state machine has five nodes with two conditional edges. `retrieve
 
 ## Tech Stack
 
-| Layer | Technology | Why |
-|---|---|---|
-| Retrieval | pgvector (HNSW, cosine) | Native PostgreSQL extension; no separate vector DB service. HNSW rather than IVFFlat because the index is built at migration time, before any rows exist |
-| Embeddings | Voyage AI voyage-3.5-lite, 1024-dim | Outperforms OpenAI text-embedding-3-small on retrieval benchmarks at lower cost |
-| Agent | LangGraph StateGraph | Explicit state machine separates retrieval and generation; conditional routing is auditable |
-| Generation | Anthropic claude-sonnet-4-6 | Forced tool call enforces structured citation output |
-| Evaluation | Ragas faithfulness + answer_relevancy + context_precision | Standard RAG eval metrics; reproducible with `python -m taxcite eval` |
-| Observability, LLM | LangSmith traces via `@traceable` + LangGraph auto-instrumentation | Token costs, latency, state transitions, and raw Anthropic messages in one trace tree. The only place a per-node failure is visible |
-| Observability, HTTP | OpenTelemetry OTLP + `FastAPIInstrumentor`, Jaeger in compose | One span per request, which LangSmith does not give. Complementary rather than redundant, and off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set, which only resolves inside the compose stack |
-| API | FastAPI + uvicorn | Typed request/response schemas; easy local testing with TestClient |
-| PDF parsing | pdfplumber | Page-accurate text extraction with page-number tracking for citations |
-| Chunking | Custom overlap chunker | 1600-char target, one-paragraph overlap, page range tracking per chunk |
+| Layer | Technology |
+| --- | --- |
+| API | Python, FastAPI, uvicorn |
+| Retrieval | PostgreSQL, pgvector HNSW, cosine similarity |
+| Embeddings and reranking | Voyage AI voyage-3.5-lite, rerank-2 |
+| Orchestration | LangGraph |
+| Generation | Anthropic Claude |
+| Evaluation | Ragas |
+| Observability | LangSmith, OpenTelemetry, Jaeger |
+| PDF processing | pdfplumber, custom overlapping chunks with page ranges |
 
 ## Getting Started
 
@@ -65,12 +65,7 @@ cp .env.example .env
 docker compose up -d
 ```
 
-Compose needs no ingest step. `server.py` starts one in a background thread on
-first boot when the corpus is empty and `VOYAGE_API_KEY` is set, which is the
-state a fresh `compose up` with a filled-in `.env` produces. `/health` answers
-200 straight away and queries return nothing until it finishes, roughly 5 to 10
-minutes. Running `taxcite ingest` as well embeds all 14 publications a second
-time, under a separate cost cap, for rows that upsert over the first set.
+Compose starts ingestion automatically when the corpus is empty and `VOYAGE_API_KEY` is configured. Wait for ingestion to finish before querying (approximately 5–10 minutes). Check `/status` for progress; a separate ingest command is unnecessary.
 
 ## HITL Interrupt/Resume
 
@@ -98,7 +93,15 @@ The graph resumes from the `MemorySaver` checkpoint and completes generation. Pa
 
 ## Evaluation
 
-The reported November 22, 2026 Ragas run scored all 50 questions: faithfulness 0.959, context precision 0.865 and answer relevancy 0.646. See [per-question results](eval/report.json). The corpus is pinned to the dataset tax year. These scores measure the recorded evaluation, not tax advice accuracy.
+The November 22, 2026 Ragas run reported scores for all 50 questions:
+
+| Metric | Score |
+| --- | ---: |
+| Faithfulness | 0.959 |
+| Context precision | 0.865 |
+| Answer relevancy | 0.646 |
+
+Reproduce with `python -m taxcite eval` using configured provider credentials. See [per-question results](eval/report.json). The corpus is pinned to the dataset tax year. These scores measure the recorded evaluation, not tax advice accuracy.
 
 The repository reports 223 tests. AI-assisted development was used; evaluation and tests helped identify retrieval and parsing defects.
 
@@ -109,3 +112,7 @@ Retrieval is limited to eight chunks, scanned pages are not OCR-processed, and p
 ## Further documentation
 
 [Detailed engineering reference](README-engineering-reference.md)
+
+## License
+
+MIT
