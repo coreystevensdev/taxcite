@@ -3,28 +3,9 @@
 ![CI](https://github.com/coreystevensdev/taxcite/actions/workflows/tests.yml/badge.svg)
 ![223 tests](https://img.shields.io/badge/tests-223-brightgreen)
 
-**[Try it: taxcite.coreystevens.dev](https://taxcite.coreystevens.dev/)**: the page opens on the eval, so you see 50 real questions with the answer given, the passages retrieval pulled, and what each one scored, worst first.
+TaxCite is a retrieval-augmented generation application for US tax research. It indexes 14 IRS publications in PostgreSQL with pgvector, reranks 24 retrieved passages to eight and requests human approval before generating an answer with publication and page citations.
 
-## Overview
-
-Ask a US tax question, get an answer that names the IRS publication and page it came from, so you can go read the source yourself rather than trusting the model.
-
-It is a retrieval-augmented generation pipeline over 14 IRS publications, with a human approval step before an answer is generated. Answer quality is measured rather than asserted: a Ragas harness scores faithfulness, answer relevancy and context precision over 50 questions, and the per-question scores are committed alongside the aggregates. 223 tests (pytest).
-
-## Engineering at a glance
-
-- RAG over 14 IRS publications; pgvector retrieval and cross-encoder reranking (24 to 8).
-- LangGraph human approval before generation; structured publication and page citations.
-- Reported 50-question evaluation: 0.959 faithfulness, 0.865 context precision, 0.646 answer relevancy.
-- [Per-question results](eval/report.json) document quality and trade-offs.
-
-## Problem
-
-IRS publications contain the authoritative answers to most individual tax questions, but they are long, cross-referenced PDFs spread across dozens of documents. Searching them returns pages, not answers. A taxpayer asking "can I deduct mortgage interest on a second home?" has to read Pub 936 end to end to find out.
-
-## Solution
-
-A retrieval-augmented generation pipeline that ingests 14 IRS publications into a pgvector index, embeds queries with Voyage AI, retrieves the most relevant passages, and asks Claude to answer with inline citations. Every answer names the publication and page range it came from, so users can verify the source directly.
+[Live demo](https://taxcite.coreystevens.dev/)
 
 ## Architecture
 
@@ -48,33 +29,6 @@ The LangGraph state machine has five nodes with two conditional edges. `retrieve
 | GET | `/status` | Ingest state (`idle`/`running`/`ready`/`error`), chunk counts per publication, and whether answering is `live`, `not_configured`, `no_credits` or `capped`. The last two are observations recorded by a failed generation, not probes, and they expire so a topped-up account is noticed. |
 | POST | `/ask` | Runs the graph; returns a complete answer or pauses at `human_review` with a chunks preview |
 | POST | `/ask/resume` | Resumes a paused thread from its `MemorySaver` checkpoint with the human's approve/reject decision |
-
-## Eval Harness
-
-Ragas evaluation over 50 questions spanning all 14 ingested IRS publications, scoring faithfulness, answer relevancy, and context precision. Questions include numeric exact-match cases (dollar thresholds, age limits, percentages) and conceptual retrieval cases. Claude judges and Voyage embeds, so the eval needs no third provider; the judge's embedder is `voyage-3` while the agent retrieves with `voyage-3.5-lite`, same vendor and same 1024 dimensions but not the same model. Every question's own scores are kept in the report alongside the aggregate, which is what turns a retrieval change into a paired comparison rather than two means that might differ by noise.
-
-The run committed at `eval/report.json`, from 2026-11-22 at revision `9c1e98c`, scored by `claude-sonnet-4-6` with every one of the 50 questions scored on all three metrics. It carries `provenance`, `score_coverage` and `judge_cost`, so a later run can be compared against it on cost as well as on quality. The judge made 655 calls for $5.22, a median of $0.0061 each.
-
-| Metric | Score |
-|---|---|
-| Faithfulness | 0.959 |
-| Answer relevancy | 0.646 |
-| Context precision | 0.865 |
-
-The corpus is pinned to a tax year, so these are measured against the publications the dataset was written against. Before pinning, `ingest` pulled whatever revision the IRS was currently serving: 7 of the 50 questions asked for 2024 figures the 2025 revisions do not contain, the agent correctly declined to state them, and Ragas scored those refusals as total misses. That alone was worth 0.759 against 0.857 on context precision and 0.911 against 0.945 on faithfulness, both measured on the September run that was the committed baseline at the time.
-
-Retrieval pulls 24 candidates and a voyage `rerank-2` cross-encoder narrows them to the 8 the model reads. Vector search scores the query and the chunk in the same space independently, so it measures what a passage is about rather than whether it answers this question; a cross-encoder reads the pair together. Measured against the same corpus without it, context precision went 0.704 to 0.759, faithfulness 0.891 to 0.911, and answer relevancy down 0.023. Two reranked runs are committed to size the noise under those gaps, [`eval/runs/main-lines.json`](eval/runs/main-lines.json) and [`eval/runs/branch-sentences.json`](eval/runs/branch-sentences.json), with all 50 per-question scores in each, so the spread this paragraph rests on is a file you can open rather than a number to take on trust. What those two differ by is worth stating, because it decides whether their spread can stand in for noise at all. Both run the reranker over the same corpus and differ only in how an oversized block is subdivided: on PDF line breaks in `main-lines`, on sentence boundaries in `branch-sentences`. The sentence version did what it set out to do at the chunk level, cutting passages that start mid-word from 53% to 8% and ones ending with no terminal punctuation from 82% to 19%, and it bought nothing downstream. Context precision splits 19 better, 19 worse, 12 unchanged across the fifty questions, and faithfulness 13 against 15. A coin flip on both. The question it was written for, the Lifetime Learning Credit one, went 0.3333 to 0 on context precision, and it reads 0.3333 and 0 on two line-packed runs two days apart, so it swings without any help. Sentence chunking is therefore not in the pipeline, and these two files are what rejected it. A pair differing by a change with no measurable effect is also the only honest spread this repo has, which is why they are kept rather than discarded. Each metric gets its own spread, because they are not alike: 0.0015 on context precision, 0.0014 on answer relevancy, and 0.0122 on faithfulness, which is eight times noisier than the other two. Against those, the context-precision gain is 37x its spread and the one result here that is actually solid. Faithfulness is 1.6x, which is not an effect, and reading it as one was the error this paragraph used to make. Answer relevancy is 16x its spread and moved the wrong way, so the reranker buys ranking quality and costs something on relevancy rather than being free.
-
-Those numbers are worth reading alongside what they were a day earlier: **0.464 / 0.136 / 0.102**. The harness had never completed a run, so nothing had ever measured the retrieval path, and three bugs were sitting in it. PDF text came out of `pdfplumber` with the two columns zippered together, so every chunk was two half-sentences from unrelated passages. The IVFFlat index was created during migration, before any rows existed, and IVFFlat derives its centroids from the data present at build time, so on an empty table a query probed one meaningless list out of a hundred: 11 of the 50 questions retrieved nothing at all. Generation then ran at `max_tokens=1024`, which was survivable only while retrieval was returning nothing.
-
-Each one hid the next. An eval that has never run is not a weak signal, it is no signal.
-
-Run after ingestion:
-
-```bash
-python -m taxcite eval --dataset eval/dataset.jsonl --out eval/report.json
-cat eval/report.json
-```
 
 ## Tech Stack
 
@@ -142,55 +96,16 @@ curl -X POST http://localhost:8000/ask/resume \
 
 The graph resumes from the `MemorySaver` checkpoint and completes generation. Pass `"approved": false` to cancel without a Claude call.
 
-## LangSmith Tracing
+## Evaluation
 
-Every `graph.invoke()` call is traced to LangSmith when the following env vars are set:
+The reported November 22, 2026 Ragas run scored all 50 questions: faithfulness 0.959, context precision 0.865 and answer relevancy 0.646. See [per-question results](eval/report.json). The corpus is pinned to the dataset tax year. These scores measure the recorded evaluation, not tax advice accuracy.
 
-```bash
-export LANGCHAIN_API_KEY=lsv2_pt_...   # from smith.langchain.com
-export LANGCHAIN_TRACING_V2=true
-export LANGCHAIN_PROJECT=taxcite
-```
+The repository reports 223 tests. AI-assisted development was used; evaluation and tests helped identify retrieval and parsing defects.
 
-The trace tree per request:
+## Known limitations
 
-```
-LangGraph run
-  ├─ retrieve              (node span, auto-instrumented by LangGraph)
-  │    └─ embed_query      (embedding span: Voyage AI latency + model)
-  ├─ human_review          (node span: shows interrupt payload)
-  └─ generate_answer       (llm span: Anthropic messages, token counts, cost)
-```
+Retrieval is limited to eight chunks, scanned pages are not OCR-processed, and pending approvals and rate limits are process-local. Publications require re-ingestion when revised. Answer relevancy is the lowest reported metric. See [failure modes](docs/failure-modes.md) for dependency behavior.
 
-Traces show: LangGraph state transitions (retrieve -> human_review -> generate_answer), the HITL interrupt point and resume event, the raw Anthropic messages payload, token counts and cost per node, Voyage AI embedding latency, and end-to-end latency across both the initial invoke and the resume call.
+## Further documentation
 
-## How this was built
-
-AI assistance was used, and the thing worth reporting is that the first version of this pipeline scored 0.464 faithfulness, 0.136 answer relevancy and 0.102 context precision while looking entirely finished. Every component was plausible. Three bugs were sitting in it and each one hid the next.
-
-`pdfplumber` returned the two columns of each IRS page zippered together, so every chunk was two half-sentences from unrelated passages. The IVFFlat index was built during migration before any rows existed, and IVFFlat derives its centroids from the data present at build time, so on an empty table a query probed one meaningless list out of a hundred: 11 of the 50 questions retrieved nothing at all. Generation then ran at `max_tokens=1024`, which was survivable only because retrieval was returning nothing to write about.
-
-None of that was visible from reading the code, and none of it would have been caught by a test that mocked the database or the PDF reader. It took running the eval end to end against real publications. The lesson I took from it is in the section above: an eval that has never completed a run is not a weak signal, it is no signal, and a confident-looking RAG pipeline is exactly the kind of artifact that hides this.
-
-Two guards exist because of it. The judge is wired explicitly in `_judge_llm` rather than left to whatever Ragas reaches for, so scoring cannot silently fall back to a provider this project does not configure. And every question's own score is committed next to the aggregate in `eval/report.json`, which is what makes a retrieval change a paired comparison rather than two means that might differ by noise. Both runs behind the reranker comparison are committed too, so the run-to-run spread the argument rests on is a file rather than a claim.
-
-Answer relevancy at 0.646 is the weakest of the three scores and it stays in Known Limitations rather than being explained away.
-
-## Failure Modes
-
-[docs/failure-modes.md](docs/failure-modes.md) covers how each dependency fails, which tracer can actually see it, and what to do. It is written against the current node names and schema rather than from memory.
-
-## Known Limitations
-
-- Context window: retrieves top-8 chunks per question; multi-part questions spanning many publications may miss relevant context.
-- No OCR: `pdfplumber` extracts digital text only; scanned pages (some older IRS pubs) are silently skipped.
-- Per-instance state: both the rate limiter and the HITL `MemorySaver` checkpointer are in-process. Interrupted threads are lost on restart and not shared across replicas; replace `MemorySaver` with `PostgresSaver` for production durability.
-- **The corpus is pinned to one tax year, and the dataset has to move with it.** `TAX_YEAR` in `manifest.py` selects which revision `ingest` fetches, from `pub/irs-prior` where publications are addressed by year, rather than `pub/irs-pdf` which always serves the current one. Changing it means rewriting the dataset's dollar figures to match; leaving them out of step scores correct refusals as failures, which is what happened before pinning. The report records `corpus_tax_year` and flags any question whose ground truth names a different one, so the two drifting apart is visible rather than looking like poor retrieval.
-- Answer relevancy at 0.646 is the weakest of the three metrics. Ragas scores it by generating questions from the answer and comparing them to the original, so verbose answers that cover more ground than was asked score lower.
-- Column detection is a heuristic: it looks for a density trough in word coverage across the page. It falls back to single-column when it finds none, which is right for covers and full-width tables, but an unusual layout could still be split in the wrong place.
-- Publications are ingested as static snapshots; re-ingest when IRS revises a publication (annual cycle for most).
-- LangSmith tracing is opt-in, and it is the only path here that reaches a real advisory class. `LANGCHAIN_TRACING_V2` defaults to `false` in `docker-compose.yml`, so the deployed demo does not trace. With it `true`, the `@traceable` decorators in `embed.py`, `rerank.py` and `agent.py` send runs to LangSmith, and older SDK versions let streaming token events bypass output redaction. `pyproject.toml` pins `langsmith>=0.8.18` for that reason, so the path is patched rather than open. It is recorded here because it was the one advisory of thirteen that this project could actually reach: the rest name APIs it never calls (`load_prompt`, `ChatOpenAI`, `pull_prompt`, `TracingMiddleware`, `langgraph_sdk`, and an `HTMLHeaderTextSplitter` in a project that chunks its own PDFs), which is why a version-based scan overstated the exposure.
-
-## License
-
-MIT
+[Detailed engineering reference](README-engineering-reference.md)
