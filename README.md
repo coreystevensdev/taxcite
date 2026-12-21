@@ -3,11 +3,11 @@
 ![CI](https://github.com/coreystevensdev/taxcite/actions/workflows/tests.yml/badge.svg)
 ![223 tests](https://img.shields.io/badge/tests-223-brightgreen)
 
-TaxCite is a retrieval-augmented generation application for US tax research. It indexes 14 IRS publications in PostgreSQL with pgvector, reranks 24 retrieved passages to eight and requests human approval before generating an answer with publication and page citations.
+TaxCite is a retrieval-augmented generation application for US tax research. It indexes 14 IRS publications (2024 by default) in PostgreSQL with pgvector, retrieves up to 24 passages, reranks to at most eight and requests human approval before generating an answer with model-produced publication and page citations.
 
 [Live demo](https://taxcite.coreystevens.dev/)
 
-The public demo opens on the 50-question evaluation, with retrieved passages, answers and individual scores.
+The public demo presents a recorded 50-question evaluation with retrieved passages, answers and individual scores. It is a research demonstration, not a substitute for current tax guidance.
 
 ## Architecture
 
@@ -21,7 +21,7 @@ flowchart TD
     F --> G["{status: complete, answer,\ncitations: [{pub_id, first_page, last_page}]}"]
 ```
 
-The graph pauses after retrieval using `interrupt()` and saves its state in `MemorySaver`. The client reviews the excerpts and submits a decision to `/ask/resume`. Approved requests generate an answer through a structured tool call with machine-readable citations.
+The graph pauses after retrieval using `interrupt()` and saves its state in `MemorySaver`. The client reviews the excerpts and submits a decision to `/ask/resume`. Approved requests generate an answer through a structured tool call with machine-readable citations. Citation structure does not independently verify the accuracy of a claim.
 
 ## Routes
 
@@ -101,13 +101,13 @@ The November 22, 2026 Ragas run reported scores for all 50 questions:
 | Context precision | 0.865 |
 | Answer relevancy | 0.646 |
 
-Reproduce with `python -m taxcite eval` using configured provider credentials. See [per-question results](eval/report.json). The corpus is pinned to the dataset tax year. These scores measure the recorded evaluation, not tax advice accuracy.
+Reproduce with `python -m taxcite eval` using configured provider credentials. See [per-question results](eval/report.json). The recorded run uses the 2024 corpus, with all 50 questions scored on all three metrics. These are Ragas quality scores, not percentages of tax answers or citations independently verified as correct.
 
-The repository reports 223 tests. AI-assisted development was used; evaluation and tests helped identify retrieval and parsing defects.
+**223 tests (pytest)**, including PostgreSQL integration tests; CI enforces 100% combined statement and branch coverage. Coverage does not establish live-model accuracy. AI-assisted development was used; evaluation and tests helped identify retrieval and parsing defects.
 
 ## Known limitations
 
-Retrieval is limited to eight chunks, scanned pages are not OCR-processed, and pending approvals and rate limits are process-local. Publications require re-ingestion when revised. Answer relevancy is the lowest reported metric. See [failure modes](docs/failure-modes.md) for dependency behavior.
+Retrieval is limited to at most eight chunks, scanned pages are not OCR-processed, and pending approvals and rate limits are process-local. Publications require re-ingestion when revised. Answer relevancy is the lowest reported metric. See [failure modes](docs/failure-modes.md) for dependency behavior.
 
 ## Further documentation
 
@@ -115,4 +115,4 @@ Retrieval is limited to eight chunks, scanned pages are not OCR-processed, and p
 
 ## License
 
-MIT
+[MIT](LICENSE)
