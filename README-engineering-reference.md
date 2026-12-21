@@ -3,13 +3,13 @@
 ![CI](https://github.com/coreystevensdev/taxcite/actions/workflows/tests.yml/badge.svg)
 ![223 tests](https://img.shields.io/badge/tests-223-brightgreen)
 
-**[Try it: taxcite.coreystevens.dev](https://taxcite.coreystevens.dev/)**: the page opens on the eval, so you see 50 real questions with the answer given, the passages retrieval pulled, and what each one scored, worst first.
+[Live demo](https://taxcite.coreystevens.dev/) presents the recorded 50-question evaluation. See the [main README](README.md) for the project overview and setup.
 
 ## Overview
 
 Ask a US tax question, get an answer that names the IRS publication and page it came from, so you can go read the source yourself rather than trusting the model.
 
-It is a retrieval-augmented generation pipeline over 14 IRS publications, with a human approval step before an answer is generated. Answer quality is measured rather than asserted: a Ragas harness scores faithfulness, answer relevancy and context precision over 50 questions, and the per-question scores are committed alongside the aggregates. 223 tests (pytest).
+It is a retrieval-augmented generation pipeline over 14 IRS publications, with a human approval step before an answer is generated. The recorded evaluation measures RAG quality: a Ragas harness scores faithfulness, answer relevancy and context precision over 50 questions, and the per-question scores are committed alongside the aggregates. 223 tests (pytest).
 
 ## Engineering at a glance
 
@@ -20,11 +20,11 @@ It is a retrieval-augmented generation pipeline over 14 IRS publications, with a
 
 ## Problem
 
-IRS publications contain the authoritative answers to most individual tax questions, but they are long, cross-referenced PDFs spread across dozens of documents. Searching them returns pages, not answers. A taxpayer asking "can I deduct mortgage interest on a second home?" has to read Pub 936 end to end to find out.
+IRS publications can be lengthy, cross-referenced documents. TaxCite retrieves relevant excerpts to support research in a defined corpus.
 
 ## Solution
 
-A retrieval-augmented generation pipeline that ingests 14 IRS publications into a pgvector index, embeds queries with Voyage AI, retrieves the most relevant passages, and asks Claude to answer with inline citations. Every answer names the publication and page range it came from, so users can verify the source directly.
+A retrieval-augmented generation pipeline that ingests 14 IRS publications into a pgvector index, embeds queries with Voyage AI, retrieves the most relevant passages, and asks Claude to answer with inline citations. Generated answers request publication and page references for review. Citations are model-produced, not independently authenticated; empty retrieval and rejected reviews return no citations.
 
 ## Architecture
 
@@ -38,7 +38,7 @@ flowchart TD
     F --> G["{status: complete, answer,\ncitations: [{pub_id, first_page, last_page}]}"]
 ```
 
-The LangGraph state machine has five nodes with two conditional edges. `retrieve` routes to `human_review` when chunks are found, or `no_documents` when the corpus has nothing. `human_review` calls `interrupt()` to pause the graph for human approval of the retrieved excerpts; the graph saves its checkpoint to `MemorySaver`, the server returns an intermediate response with the chunks preview, and `POST /ask/resume` resumes from the saved checkpoint with the human's decision. `generate_answer` forces a structured tool call so citations are always machine-readable rather than extracted from prose.
+The LangGraph state machine has five nodes with two conditional edges. `retrieve` routes to `human_review` when chunks are found, or `no_documents` when the corpus has nothing. `human_review` calls `interrupt()` to pause the graph for human approval of the retrieved excerpts; the graph saves its checkpoint to `MemorySaver`, the server returns an intermediate response with the chunks preview, and `POST /ask/resume` resumes from the saved checkpoint with the human's decision. `generate_answer` requests a structured tool call; successful tool output contains machine-readable citations. A defensive fallback can return text with no citations.
 
 ## Routes
 
@@ -61,13 +61,13 @@ The run committed at `eval/report.json`, from 2026-11-22 at revision `9c1e98c`, 
 | Answer relevancy | 0.646 |
 | Context precision | 0.865 |
 
-The corpus is pinned to a tax year, so these are measured against the publications the dataset was written against. Before pinning, `ingest` pulled whatever revision the IRS was currently serving: 7 of the 50 questions asked for 2024 figures the 2025 revisions do not contain, the agent correctly declined to state them, and Ragas scored those refusals as total misses. That alone was worth 0.759 against 0.857 on context precision and 0.911 against 0.945 on faithfulness, both measured on the September run that was the committed baseline at the time.
+The report uses the 2024 corpus, with 50/50 scores for each metric. These measures do not establish current tax-law accuracy or independent citation verification. Before pinning, `ingest` pulled whatever revision the IRS was currently serving: 7 of the 50 questions asked for 2024 figures the 2025 revisions do not contain, the agent correctly declined to state them, and Ragas scored those refusals as total misses. That alone was worth 0.759 against 0.857 on context precision and 0.911 against 0.945 on faithfulness, both measured on the September run that was the committed baseline at the time.
 
-Retrieval pulls 24 candidates and a voyage `rerank-2` cross-encoder narrows them to the 8 the model reads. Vector search scores the query and the chunk in the same space independently, so it measures what a passage is about rather than whether it answers this question; a cross-encoder reads the pair together. Measured against the same corpus without it, context precision went 0.704 to 0.759, faithfulness 0.891 to 0.911, and answer relevancy down 0.023. Two reranked runs are committed to size the noise under those gaps, [`eval/runs/main-lines.json`](eval/runs/main-lines.json) and [`eval/runs/branch-sentences.json`](eval/runs/branch-sentences.json), with all 50 per-question scores in each, so the spread this paragraph rests on is a file you can open rather than a number to take on trust. What those two differ by is worth stating, because it decides whether their spread can stand in for noise at all. Both run the reranker over the same corpus and differ only in how an oversized block is subdivided: on PDF line breaks in `main-lines`, on sentence boundaries in `branch-sentences`. The sentence version did what it set out to do at the chunk level, cutting passages that start mid-word from 53% to 8% and ones ending with no terminal punctuation from 82% to 19%, and it bought nothing downstream. Context precision splits 19 better, 19 worse, 12 unchanged across the fifty questions, and faithfulness 13 against 15. A coin flip on both. The question it was written for, the Lifetime Learning Credit one, went 0.3333 to 0 on context precision, and it reads 0.3333 and 0 on two line-packed runs two days apart, so it swings without any help. Sentence chunking is therefore not in the pipeline, and these two files are what rejected it. A pair differing by a change with no measurable effect is also the only honest spread this repo has, which is why they are kept rather than discarded. Each metric gets its own spread, because they are not alike: 0.0015 on context precision, 0.0014 on answer relevancy, and 0.0122 on faithfulness, which is eight times noisier than the other two. Against those, the context-precision gain is 37x its spread and the one result here that is actually solid. Faithfulness is 1.6x, which is not an effect, and reading it as one was the error this paragraph used to make. Answer relevancy is 16x its spread and moved the wrong way, so the reranker buys ranking quality and costs something on relevancy rather than being free.
+Retrieval pulls up to 24 candidates and a Voyage `rerank-2` cross-encoder selects at most eight when more than eight are available. Vector search scores the query and the chunk in the same space independently, so it measures what a passage is about rather than whether it answers this question; a cross-encoder reads the pair together. Measured against the same corpus without it, context precision went 0.704 to 0.759, faithfulness 0.891 to 0.911, and answer relevancy down 0.023. Two reranked runs are committed to size the noise under those gaps, [`eval/runs/main-lines.json`](eval/runs/main-lines.json) and [`eval/runs/branch-sentences.json`](eval/runs/branch-sentences.json), with all 50 per-question scores in each, so the spread this paragraph rests on is a file you can open rather than a number to take on trust. What those two differ by is worth stating, because it decides whether their spread can stand in for noise at all. Both run the reranker over the same corpus and differ only in how an oversized block is subdivided: on PDF line breaks in `main-lines`, on sentence boundaries in `branch-sentences`. The sentence version did what it set out to do at the chunk level, cutting passages that start mid-word from 53% to 8% and ones ending with no terminal punctuation from 82% to 19%, and it bought nothing downstream. Context precision splits 19 better, 19 worse, 12 unchanged across the fifty questions, and faithfulness 13 against 15. A coin flip on both. The question it was written for, the Lifetime Learning Credit one, went 0.3333 to 0 on context precision, and it reads 0.3333 and 0 on two line-packed runs two days apart, so it swings without any help. Sentence chunking is therefore not in the pipeline, and these two files are what rejected it. The two retained runs are an illustrative sensitivity comparison, not repeated identical-condition trials. Each metric gets its own spread, because they are not alike: 0.0015 on context precision, 0.0014 on answer relevancy, and 0.0122 on faithfulness, which is eight times noisier than the other two. Relative to that illustrative spread, the context-precision gain was about 37x, faithfulness 1.6x and the answer-relevancy decline about 16x. These comparisons suggest a precision–relevancy trade-off in the recorded runs; they are not statistical significance tests or generalized effect sizes.
 
 Those numbers are worth reading alongside what they were a day earlier: **0.464 / 0.136 / 0.102**. The harness had never completed a run, so nothing had ever measured the retrieval path, and three bugs were sitting in it. PDF text came out of `pdfplumber` with the two columns zippered together, so every chunk was two half-sentences from unrelated passages. The IVFFlat index was created during migration, before any rows existed, and IVFFlat derives its centroids from the data present at build time, so on an empty table a query probed one meaningless list out of a hundred: 11 of the 50 questions retrieved nothing at all. Generation then ran at `max_tokens=1024`, which was survivable only while retrieval was returning nothing.
 
-Each one hid the next. An eval that has never run is not a weak signal, it is no signal.
+These defects were identified through an end-to-end evaluation rather than isolated component tests.
 
 Run after ingestion:
 
@@ -81,7 +81,7 @@ cat eval/report.json
 | Layer | Technology | Why |
 |---|---|---|
 | Retrieval | pgvector (HNSW, cosine) | Native PostgreSQL extension; no separate vector DB service. HNSW rather than IVFFlat because the index is built at migration time, before any rows exist |
-| Embeddings | Voyage AI voyage-3.5-lite, 1024-dim | Outperforms OpenAI text-embedding-3-small on retrieval benchmarks at lower cost |
+| Embeddings | Voyage AI voyage-3.5-lite, 1024-dim | 1024-dimensional retrieval embeddings; no comparative benchmark is established by this repository |
 | Agent | LangGraph StateGraph | Explicit state machine separates retrieval and generation; conditional routing is auditable |
 | Generation | Anthropic claude-sonnet-4-6 | Forced tool call enforces structured citation output |
 | Evaluation | Ragas faithfulness + answer_relevancy + context_precision | Standard RAG eval metrics; reproducible with `python -m taxcite eval` |
@@ -166,15 +166,15 @@ Traces show: LangGraph state transitions (retrieve -> human_review -> generate_a
 
 ## How this was built
 
-AI assistance was used, and the thing worth reporting is that the first version of this pipeline scored 0.464 faithfulness, 0.136 answer relevancy and 0.102 context precision while looking entirely finished. Every component was plausible. Three bugs were sitting in it and each one hid the next.
+AI assistance was used. An early evaluation of this pipeline scored 0.464 faithfulness, 0.136 answer relevancy and 0.102 context precision before three retrieval and generation defects were addressed.
 
 `pdfplumber` returned the two columns of each IRS page zippered together, so every chunk was two half-sentences from unrelated passages. The IVFFlat index was built during migration before any rows existed, and IVFFlat derives its centroids from the data present at build time, so on an empty table a query probed one meaningless list out of a hundred: 11 of the 50 questions retrieved nothing at all. Generation then ran at `max_tokens=1024`, which was survivable only because retrieval was returning nothing to write about.
 
-None of that was visible from reading the code, and none of it would have been caught by a test that mocked the database or the PDF reader. It took running the eval end to end against real publications. The lesson I took from it is in the section above: an eval that has never completed a run is not a weak signal, it is no signal, and a confident-looking RAG pipeline is exactly the kind of artifact that hides this.
+None of that was visible from reading the code, and none of it would have been caught by a test that mocked the database or the PDF reader. It took running the eval end to end against real publications. End-to-end evaluation complements mocked unit tests by exercising the actual retrieval and generation pipeline.
 
 Two guards exist because of it. The judge is wired explicitly in `_judge_llm` rather than left to whatever Ragas reaches for, so scoring cannot silently fall back to a provider this project does not configure. And every question's own score is committed next to the aggregate in `eval/report.json`, which is what makes a retrieval change a paired comparison rather than two means that might differ by noise. Both runs behind the reranker comparison are committed too, so the run-to-run spread the argument rests on is a file rather than a claim.
 
-Answer relevancy at 0.646 is the weakest of the three scores and it stays in Known Limitations rather than being explained away.
+Answer relevancy at 0.646 is the weakest of the three scores and it stays in Known Limitations and is retained as a limitation.
 
 ## Failure Modes
 
@@ -193,4 +193,4 @@ Answer relevancy at 0.646 is the weakest of the three scores and it stays in Kno
 
 ## License
 
-MIT
+[MIT](LICENSE)
