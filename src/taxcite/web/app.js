@@ -2,8 +2,9 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 
 // The model answers in light markdown. Escape first, so nothing it writes can
-// become markup, then restore only bold, headings and quoted lines.
+// become markup, then restore only bold, headings, dividers and quoted lines.
 const md = (s) => esc(s)
+  .replace(/\n*^-{3,}[ \t]*$\n*/gm, "<hr>")
   .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
   .replace(/^#{1,6} +(.*)$/gm, "<strong>$1</strong>")
   .replace(/(?:^&gt; ?.*(?:\n|$))+/gm, block =>
