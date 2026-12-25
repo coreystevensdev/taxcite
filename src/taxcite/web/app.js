@@ -1,5 +1,13 @@
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+// The model answers in light markdown. Escape first, so nothing it writes can
+// become markup, then restore only bold, headings and quoted lines.
+const md = (s) => esc(s)
+  .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+  .replace(/^#{1,6} +(.*)$/gm, "<strong>$1</strong>")
+  .replace(/(?:^&gt; ?.*(?:\n|$))+/gm, block =>
+    `<blockquote>${block.replace(/^&gt; ?/gm, "").trim()}</blockquote>`);
 const band = (v) => v >= 0.85 ? "strong" : v >= 0.6 ? "mid" : "weak";
 const n3 = (v) => v == null ? "n/a" : Number(v).toFixed(3);
 
@@ -48,12 +56,12 @@ function renderAggregate() {
     `Ragas scores it by generating questions from the answer and comparing them to the one asked, ` +
     `so a thorough answer that covers conditions and exceptions scores lower than a terse one. ` +
     `Sort worst first and read a few: the low scorers are mostly long, not wrong.` +
-    (zeros.length ? `<br><br><strong>${zeros.length} scores came back as exactly 0.000.</strong> ` +
+    (zeros.length ? `<br><br><strong>${zeros.length} ${zeros.length === 1 ? "score" : "scores"} came back as exactly 0.000.</strong> ` +
       (suspect.length
-        ? `${suspect.length} of them sit beside a faithfulness of ` +
+        ? `${suspect.length} of them ${suspect.length === 1 ? "sits" : "sit"} beside a faithfulness of ` +
           suspect.map(q => n3(q.scores.faithfulness)).join(" and ") +
-          `, which are computed against the same retrieved passages, so those cannot both be ` +
-          `right. They look like the scorer failing rather than an answer scoring nothing. `
+          `. Both are computed against the same retrieved passages, so they cannot both be ` +
+          `right. That looks like the scorer failing rather than an answer scoring nothing. `
         : "") +
       `They are left in the published means above; dropping all ${zeros.length} would read ` +
       METRICS.filter(([k]) => data.per_question.some(q => q.scores[k] === 0))
@@ -104,7 +112,7 @@ function renderDetail(i, el) {
     </div>
 
     <h3>What TaxCite answered</h3>
-    <div class="answer">${esc(q.response)}</div>
+    <div class="answer">${md(q.response)}</div>
 
     <h3>Reference answer it was scored against</h3>
     <div class="ref">${esc(q.reference)}</div>
@@ -199,7 +207,7 @@ function renderPassages(chunks) {
 function showAnswer({mode, why, text, cites, passages}) {
   $("ansmode").textContent = mode;
   $("answhy").textContent = why;
-  $("anstext").textContent = text;
+  $("anstext").innerHTML = md(text);
   $("anstext").hidden = !text;
   renderPassages(passages);
   $("anscites").innerHTML = (cites || [])
