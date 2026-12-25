@@ -101,7 +101,7 @@ The November 22, 2026 Ragas run reported scores for all 50 questions:
 | Context precision | 0.865 |
 | Answer relevancy | 0.646 |
 
-Reproduce with `python -m taxcite eval` using configured provider credentials. See [per-question results](eval/report.json). The recorded run uses the 2024 corpus, with all 50 questions scored on all three metrics. These are Ragas quality scores, not percentages of tax answers or citations independently verified as correct.
+Reproduce with `python -m taxcite eval` using configured provider credentials. See [per-question results](eval/report.json). The recorded run uses the 2024 corpus, with all 50 questions scored on all three metrics. The same model (`claude-sonnet-4-6`) wrote the answers and graded them, so read the scores as self-graded. These are Ragas quality scores, not percentages of tax answers or citations independently verified as correct.
 
 **223 tests (pytest)**, including PostgreSQL integration tests; CI enforces 100% combined statement and branch coverage. Coverage does not establish live-model accuracy. AI-assisted development was used; evaluation and tests helped identify retrieval and parsing defects.
 
