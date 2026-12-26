@@ -130,11 +130,13 @@ jobs:
           curl -fsS http://127.0.0.1:8099/eval/report.json | head -c 80
           docker rm -f smoke
 
-      # The README tells people to run docker compose up, so run that too. With no
-      # Voyage key the publications are not loaded, so nothing here costs money.
+      # The README's own commands. The template's keys are blank, so no publication
+      # is loaded, nothing here costs money, and /status must not claim to be live.
       - name: The README quickstart starts
         run: |
+          cp .env.example .env
           docker compose up -d --build --wait --wait-timeout 180 || { docker compose logs; exit 1; }
           curl -fsS --retry 24 --retry-delay 5 --retry-all-errors http://127.0.0.1:8000/health \
             || { docker compose logs; exit 1; }
+          curl -fsS http://127.0.0.1:8000/status | grep not_configured
           docker compose down -v
