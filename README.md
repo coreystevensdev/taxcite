@@ -1,117 +1,103 @@
 # TaxCite
 
-![CI](https://github.com/coreystevensdev/taxcite/actions/workflows/tests.yml/badge.svg)
+[![CI](https://github.com/coreystevensdev/taxcite/actions/workflows/tests.yml/badge.svg)](https://github.com/coreystevensdev/taxcite/actions/workflows/tests.yml)
 ![223 tests](https://img.shields.io/badge/tests-223-brightgreen)
 
-TaxCite is a retrieval-augmented generation application for US tax research. It indexes 14 IRS publications (2024 by default) in PostgreSQL with pgvector, retrieves up to 24 passages, reranks to at most eight and requests human approval before generating an answer with model-produced publication and page citations.
+Ask a US tax question and get an answer that names the IRS publication and page it came from, so you can check it yourself.
 
-[Live demo](https://taxcite.coreystevens.dev/)
+**[Try the live demo](https://taxcite.coreystevens.dev/)**
 
-The public demo presents a recorded 50-question evaluation with retrieved passages, answers and individual scores. It is a research demonstration, not a substitute for current tax guidance.
+Built with Python, FastAPI, LangGraph, PostgreSQL (pgvector), Voyage AI and Claude.
+
+![TaxCite's answer to "Can I deduct mortgage interest on my primary home?" Each rule ends with the IRS publication and page it came from, and the answer's three quality scores sit above it.](docs/demo.png)
+
+> [!NOTE]
+> Answers come from 2024 IRS publications. TaxCite is a research tool, not tax advice.
+
+## Problem
+
+IRS publications are long, and they often send you from one to another. A simple question can mean reading several of them. An AI chatbot will answer in seconds, but it can be wrong and may not show where the answer came from.
+
+## Solution
+
+TaxCite searches 14 IRS publications for the passages that best fit the question. It shows you those passages first and waits for your approval. Only then does it write an answer, with the publications and pages it used.
+
+## Evaluation
+
+Fifty tax questions went through the whole system, with approval given automatically, and each answer was scored from 0 to 1.
+
+| Score | Result | What it tells you |
+| --- | ---: | --- |
+| Faithfulness | 0.959 | How much of an answer is backed by the IRS passages it was given |
+| Context precision | 0.865 | How well the search put the useful passages first |
+| Answer relevancy | 0.646 | How closely an answer sticks to the question. The weakest score: no answer got above 0.75 |
+
+On the first two scores this is the best of six runs. The five weekly runs since scored 0.925 to 0.954 on faithfulness and 0.844 to 0.860 on context precision.
+
+The first full run scored 0.464 on faithfulness and exposed three bugs, including one that mixed up the two columns on each IRS page. Fixing them raised the score to 0.891.
+
+The same AI model wrote the answers and graded them, so read these as self-graded. [Every question's scores](eval/report.json) are published, worst ones included.
 
 ## Architecture
 
 ```mermaid
-flowchart TD
-    A["POST /ask"] --> B["retrieve\nembed query via Voyage AI voyage-3.5-lite\npgvector cosine search, 24 candidates\nrerank-2 cross-encoder narrows to 8"]
-    B -->|empty| C["No relevant excerpts found"]
-    B -->|chunks found| D["human_review\ninterrupt(): graph pauses\nclient receives thread_id + chunks_preview"]
-    D -->|approved: false| E["Review cancelled"]
-    D -->|approved: true| F["generate_answer\nClaude claude-sonnet-4-6\nforced submit_answer tool call"]
-    F --> G["{status: complete, answer,\ncitations: [{pub_id, first_page, last_page}]}"]
+---
+config:
+  flowchart:
+    wrappingWidth: 280
+---
+flowchart TB
+    Q["Question"] --> S["Search for the 24 closest passages"]
+    S --> R["Rerank and keep the best 8"]
+    R --> H["A person approves the passages"]
+    H -->|no| X["Stop, no answer"]
+    H -->|yes| A["Claude writes the answer<br/>with publication and page"]
 ```
 
-The graph pauses after retrieval using `interrupt()` and saves its state in `MemorySaver`. The client reviews the excerpts and submits a decision to `/ask/resume`. Approved requests generate an answer through a structured tool call with machine-readable citations. Citation structure does not independently verify the accuracy of a claim.
+The approval step is a real pause. The run is held in memory and picks up where it stopped once someone decides.
 
-## Routes
+## Tech stack
 
-| Method | Path | What it does |
-|---|---|---|
-| GET | `/health` | Liveness check, no dependencies |
-| GET | `/status` | Ingest state (`idle`/`running`/`ready`/`error`), chunk counts per publication, and whether answering is `live`, `not_configured`, `no_credits` or `capped`. The last two are observations recorded by a failed generation, not probes, and they expire so a topped-up account is noticed. |
-| POST | `/ask` | Runs the graph; returns a complete answer or pauses at `human_review` with a chunks preview |
-| POST | `/ask/resume` | Resumes a paused thread from its `MemorySaver` checkpoint with the human's approve/reject decision |
+| Layer | Technology | Why |
+| --- | --- | --- |
+| Search | PostgreSQL with pgvector | The text and its search index live in one database, so there is no second service to run |
+| Ranking | Voyage AI embeddings and reranker | Embeddings find passages on the topic. The reranker reads each one next to the question, which raised context precision from 0.704 to 0.759 |
+| Workflow | LangGraph | Can stop for a person's approval, then continue the same run |
+| Answers | Claude | Must reply through a tool call, so citations arrive as data and not as text to parse |
+| Evaluation | Ragas | Scores every question the same way, so a change can be compared with the last run |
+| API | FastAPI | Checks every question and answer against a typed schema |
 
-## Tech Stack
-
-| Layer | Technology |
-| --- | --- |
-| API | Python, FastAPI, uvicorn |
-| Retrieval | PostgreSQL, pgvector HNSW, cosine similarity |
-| Embeddings and reranking | Voyage AI voyage-3.5-lite, rerank-2 |
-| Orchestration | LangGraph |
-| Generation | Anthropic Claude |
-| Evaluation | Ragas |
-| Observability | LangSmith, OpenTelemetry, Jaeger |
-| PDF processing | pdfplumber, custom overlapping chunks with page ranges |
-
-## Getting Started
+## Getting started
 
 ```bash
-docker compose up -d db        # start pgvector
-cp .env.example .env           # fill in API keys
-pip install -e ".[eval]"
-python -m taxcite ingest       # fetch + parse + chunk + embed all 14 pubs (~5-10 min)
-python -m taxcite serve        # start API at http://localhost:8000
-curl -X POST http://localhost:8000/ask \
-  -H "Content-Type: application/json" \
-  -d '{"question": "Can I deduct mortgage interest on my primary home?"}'
+git clone https://github.com/coreystevensdev/taxcite.git
+cd taxcite
+cp .env.example .env     # add your Anthropic and Voyage AI keys
+docker compose up -d     # then open http://localhost:8000
 ```
 
-Or with Docker Compose:
+The first start downloads and indexes the 14 publications, which takes about 5 to 10 minutes. `/status` shows the progress.
 
-```bash
-cp .env.example .env
-docker compose up -d
-```
+## Testing
 
-Compose starts ingestion automatically when the corpus is empty and `VOYAGE_API_KEY` is configured. Wait for ingestion to finish before querying (approximately 5 to 10 minutes). Check `/status` for progress; a separate ingest command is unnecessary.
+223 tests (pytest), including tests against a real PostgreSQL database. CI requires 100% statement and branch coverage.
 
-## HITL Interrupt/Resume
-
-The API supports human-in-the-loop review before the generation call. When enabled (always on by default), `POST /ask` may return an intermediate response:
-
-```json
-{
-  "status": "awaiting_review",
-  "thread_id": "uuid",
-  "chunks_preview": [
-    {"pub_id": "p936", "pages": "pp.12-14", "excerpt": "Mortgage interest on your main home..."}
-  ]
-}
-```
-
-Call `POST /ask/resume` to continue:
-
-```bash
-curl -X POST http://localhost:8000/ask/resume \
-  -H "Content-Type: application/json" \
-  -d '{"thread_id": "<uuid>", "approved": true}'
-```
-
-The graph resumes from the `MemorySaver` checkpoint and completes generation. Pass `"approved": false` to cancel without a Claude call.
-
-## Evaluation
-
-The November 22, 2026 Ragas run reported scores for all 50 questions:
-
-| Metric | Score |
-| --- | ---: |
-| Faithfulness | 0.959 |
-| Context precision | 0.865 |
-| Answer relevancy | 0.646 |
-
-Reproduce with `python -m taxcite eval` using configured provider credentials. See [per-question results](eval/report.json). The recorded run uses the 2024 corpus, with all 50 questions scored on all three metrics. The same model (`claude-sonnet-4-6`) wrote the answers and graded them, so read the scores as self-graded. These are Ragas quality scores, not percentages of tax answers or citations independently verified as correct.
-
-**223 tests (pytest)**, including PostgreSQL integration tests; CI enforces 100% combined statement and branch coverage. Coverage does not establish live-model accuracy. AI-assisted development was used; evaluation and tests helped identify retrieval and parsing defects.
+AI tools helped with development. The evaluation is what found the search and page-reading bugs.
 
 ## Known limitations
 
-Retrieval is limited to at most eight chunks, scanned pages are not OCR-processed, and pending approvals and rate limits are process-local. Publications require re-ingestion when revised. Answer relevancy is the lowest reported metric. See [failure modes](docs/failure-modes.md) for dependency behavior.
+- At most 8 passages are read per question, so a question that spans many publications can miss something.
+- The model writes the citations. TaxCite does not confirm that a cited page supports the claim.
+- Questions waiting for approval are held in memory, so a restart drops them.
+- Scanned pages are skipped, because the PDF reader only handles digital text.
+- Answers use the 2024 editions. Newer ones need a settings change and a reload.
 
-## Further documentation
+[The full list](README-engineering-reference.md#known-limitations) also covers page layout detection, scoring and tracing.
 
-[Detailed engineering reference](README-engineering-reference.md)
+## Documentation
+
+- [Engineering reference](README-engineering-reference.md): routes, evaluation history and tracing
+- [Failure modes](docs/failure-modes.md): what happens when each dependency goes down
 
 ## License
 
