@@ -14,7 +14,7 @@ const n3 = (v) => v == null ? "n/a" : Number(v).toFixed(3);
 
 const METRICS = [
   ["faithfulness", "Faithfulness", "Is every claim in the answer supported by a retrieved passage?"],
-  ["answer_relevancy", "Answer relevancy", "Ragas generates questions from the answer and compares them to the real one, so a thorough answer scores lower."],
+  ["answer_relevancy", "Answer relevancy", "Ragas writes questions from the answer. How close are they to the one asked?"],
   ["context_precision", "Context precision", "How much of what retrieval returned was actually useful?"],
 ];
 
@@ -52,11 +52,11 @@ function renderAggregate() {
       <div class="n">perfect runs</div>
     </div>`;
 
+  const bestRelevancy = Math.max(...data.per_question.map(q => q.scores.answer_relevancy));
   $("caveat").innerHTML =
-    `<strong>Answer relevancy is the weak one, and it is the metric to read carefully.</strong> ` +
-    `Ragas scores it by generating questions from the answer and comparing them to the one asked, ` +
-    `so a thorough answer that covers conditions and exceptions scores lower than a terse one. ` +
-    `Sort worst first and read a few: the low scorers are mostly long, not wrong.` +
+    `<strong>Answer relevancy is the weak one.</strong> ` +
+    `Ragas scores it by writing questions from the answer and comparing them to the one asked. ` +
+    `The best answer here reached ${n3(bestRelevancy)}.` +
     (zeros.length ? `<br><br><strong>${zeros.length} ${zeros.length === 1 ? "score" : "scores"} came back as exactly 0.000.</strong> ` +
       (suspect.length
         ? `${suspect.length} of them ${suspect.length === 1 ? "sits" : "sit"} beside a faithfulness of ` +
