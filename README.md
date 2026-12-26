@@ -65,7 +65,7 @@ cp .env.example .env
 docker compose up -d
 ```
 
-Compose starts ingestion automatically when the corpus is empty and `VOYAGE_API_KEY` is configured. Wait for ingestion to finish before querying (approximately 5–10 minutes). Check `/status` for progress; a separate ingest command is unnecessary.
+Compose starts ingestion automatically when the corpus is empty and `VOYAGE_API_KEY` is configured. Wait for ingestion to finish before querying (approximately 5 to 10 minutes). Check `/status` for progress; a separate ingest command is unnecessary.
 
 ## HITL Interrupt/Resume
 
