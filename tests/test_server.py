@@ -8,6 +8,7 @@ import psycopg2
 import anthropic
 import httpx
 import pytest
+import voyageai.error
 from fastapi.testclient import TestClient
 
 from taxcite.server import app
@@ -31,6 +32,13 @@ def _bad_request(message: str) -> "anthropic.BadRequestError":
 
 def _credit_error() -> "anthropic.BadRequestError":
     return _bad_request("Your credit balance is too low to access the Anthropic API.")
+
+
+def _rejected_anthropic_key() -> "anthropic.AuthenticationError":
+    response = httpx.Response(
+        401, request=httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+    )
+    return anthropic.AuthenticationError("invalid x-api-key", response=response, body=None)
 
 
 def _mock_graph(
@@ -88,6 +96,16 @@ def configured_deployment(monkeypatch):
     unset case."""
     monkeypatch.setenv("VOYAGE_API_KEY", "test-voyage-key")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-anthropic-key")
+
+
+@pytest.fixture
+def no_outages(monkeypatch):
+    """The outage flags are module state, and other tests here leave them set."""
+    from taxcite import server
+
+    for flag in (server._billing, server._capped, server._voyage_key, server._anthropic_key):
+        for key in flag:
+            monkeypatch.setitem(flag, key, None)
 
 
 class TestAsk:
@@ -328,7 +346,58 @@ class TestAsk:
         assert resp.status_code == 500
 
 
+    def test_a_rejected_voyage_key_is_a_503_until_an_ask_gets_through(self, no_outages):
+        # voyageai's errors descend from Exception, so none of the clauses for
+        # RuntimeError saw this one: the caller got a bare 500 and /status went
+        # on saying "live".
+        rejected = MagicMock()
+        rejected.invoke.side_effect = voyageai.error.AuthenticationError("Provided API key is invalid.")
+        client = TestClient(app)
+        with patch("taxcite.server._graph", rejected):
+            resp = client.post("/ask", json={"question": "test question"})
+            assert resp.status_code == 503
+            assert "key" in resp.json()["detail"]
+            assert client.get("/status").json()["answering"] == "key_rejected"
+
+        with patch("taxcite.server._graph", _mock_graph(interrupted=True)):
+            assert client.post("/ask", json={"question": "test question"}).status_code == 200
+            assert client.get("/status").json()["answering"] == "live"
+
+    def test_a_voyage_outage_is_a_503_that_leaves_status_alone(self, no_outages):
+        # One rate-limited call says nothing about the next, so it must not turn
+        # live answers off for everyone else.
+        mock = MagicMock()
+        mock.invoke.side_effect = voyageai.error.RateLimitError("slow down")
+        client = TestClient(app)
+        with patch("taxcite.server._graph", mock):
+            resp = client.post("/ask", json={"question": "test question"})
+
+        assert resp.status_code == 503
+        assert "Retry" in resp.json()["detail"]
+        assert client.get("/status").json()["answering"] == "live"
+
+
 class TestIngestThread:
+    def test_a_rejected_voyage_key_is_an_ingest_failure(self):
+        from taxcite import server
+
+        with (
+            patch.dict(server._ingest, {}, clear=True),
+            patch("taxcite.db.get_connection", return_value=MagicMock()),
+            patch("taxcite.db.release_connection"),
+            patch("taxcite.fetch.fetch_publication", return_value="ignored-path"),
+            patch("taxcite.parse.parse_pdf", return_value=[]),
+            patch("taxcite.chunk.chunk_pages", return_value=[MagicMock(text="c0")]),
+            patch(
+                "taxcite.embed.embed_texts",
+                side_effect=voyageai.error.AuthenticationError("Provided API key is invalid."),
+            ),
+        ):
+            server._run_ingest_thread()
+
+            assert server._ingest["state"] == "error"
+            assert "AuthenticationError" in server._ingest["error"]
+
     def test_records_failing_stage_and_cause(self):
         from taxcite import server
 
@@ -447,12 +516,57 @@ class TestIngestThread:
             patch("taxcite.db.get_connection", return_value=MagicMock()),
             patch("taxcite.db.release_connection"),
             patch("taxcite.fetch.fetch_publication", side_effect=AttributeError("real bug")),
-            pytest.raises(AttributeError),
         ):
-            server._run_ingest_thread()
+            with pytest.raises(AttributeError):
+                server._run_ingest_thread()
+
+            assert server._ingest["state"] == "error"  # not "running" for good
 
 
 class TestAskResume:
+    def test_a_rejected_anthropic_key_is_a_503_until_a_generation_gets_through(self, no_outages):
+        body = {"thread_id": _VALID_THREAD_ID, "approved": True}
+        waiting = _mock_graph(interrupted=True)
+        waiting.invoke.side_effect = _rejected_anthropic_key()
+        client = TestClient(app)
+        with patch("taxcite.server._graph", waiting):
+            resp = client.post("/ask/resume", json=body)
+            assert resp.status_code == 503
+            assert "key" in resp.json()["detail"]
+            assert client.get("/status").json()["answering"] == "key_rejected"
+
+            # /ask only searches, so it cannot vouch for this key
+            waiting.invoke.side_effect = None
+            assert client.post("/ask", json={"question": "test question"}).status_code == 200
+            assert client.get("/status").json()["answering"] == "key_rejected"
+
+            assert client.post("/ask/resume", json=body).status_code == 200
+            assert client.get("/status").json()["answering"] == "live"
+
+    def test_an_anthropic_outage_is_a_503_that_leaves_status_alone(self, no_outages):
+        waiting = _mock_graph(interrupted=True)
+        waiting.invoke.side_effect = anthropic.APIConnectionError(
+            request=httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+        )
+        client = TestClient(app)
+        with patch("taxcite.server._graph", waiting):
+            resp = client.post("/ask/resume", json={"thread_id": _VALID_THREAD_ID, "approved": True})
+
+        assert resp.status_code == 503
+        assert "Retry" in resp.json()["detail"]
+        assert client.get("/status").json()["answering"] == "live"
+
+    def test_declining_a_run_clears_nothing(self, no_outages):
+        # Nothing was generated, so the refusal is still the latest word.
+        from taxcite import server
+
+        server._mark(server._billing, "blocked")
+        client = TestClient(app)
+        with patch("taxcite.server._graph", _mock_graph(interrupted=True)):
+            body = {"thread_id": _VALID_THREAD_ID, "approved": False}
+            assert client.post("/ask/resume", json=body).status_code == 200
+            assert client.get("/status").json()["answering"] == "no_credits"
+
     def test_resume_returns_final_answer(self):
         mock = _mock_graph("Deductible under Pub 936.", [])
         # First get_state call: graph is interrupted; second: completed.

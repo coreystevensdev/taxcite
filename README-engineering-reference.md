@@ -1,7 +1,7 @@
 # Detailed engineering reference
 
 ![CI](https://github.com/coreystevensdev/taxcite/actions/workflows/tests.yml/badge.svg)
-![223 tests](https://img.shields.io/badge/tests-223-brightgreen)
+![235 tests](https://img.shields.io/badge/tests-235-brightgreen)
 
 [Live demo](https://taxcite.coreystevens.dev/) presents the recorded 50-question evaluation. See the [main README](README.md) for the project overview and setup.
 
@@ -45,7 +45,7 @@ The LangGraph state machine has five nodes with two conditional edges. `retrieve
 | Method | Path | What it does |
 |---|---|---|
 | GET | `/health` | Liveness check, no dependencies |
-| GET | `/status` | Ingest state (`idle`/`running`/`ready`/`error`), chunk counts per publication, and whether answering is `live`, `not_configured`, `no_credits` or `capped`. The last two are observations recorded by a failed generation, not probes, and they expire so a topped-up account is noticed. |
+| GET | `/status` | Ingest state (`idle`/`running`/`ready`/`error`), chunk counts per publication, and whether answering is `live`, `not_configured`, `no_credits`, `capped` or `key_rejected`. The last three are observations recorded by a failed call, not probes, and they expire so a topped-up account is noticed. |
 | POST | `/ask` | Runs the graph; returns a complete answer or pauses at `human_review` with a chunks preview |
 | POST | `/ask/resume` | Resumes a paused thread from its `MemorySaver` checkpoint with the human's approve/reject decision |
 

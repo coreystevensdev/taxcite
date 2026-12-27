@@ -21,15 +21,16 @@ failure below.
 - `chunks_by_pub` comes from a real query when `DATABASE_URL` is set. An empty map
   with a 200 means the corpus was never ingested; `count_chunks` failing is caught
   on purpose so this endpoint can report that rather than be the thing that fails.
-- `answering` is `live`, `no_credits` or `not_configured`. Names only, never
-  values. Check this before blaming the model for a 500. `not_configured` is key
-  presence; `no_credits` is observed rather than probed, since checking a balance
-  costs a call, so it reports what the last generation actually got back and
-  clears on the next one that works. That distinction exists because on
-  2026-11-22 the balance hit zero, every answer failed, and this field said
-  `live` throughout: key presence cannot tell configured from funded.
+- `answering` is `live`, `not_configured`, `no_credits`, `capped` or
+  `key_rejected`. Names only, never values. Check this before blaming the model
+  for a 500. `not_configured` is key presence. The last three are observed rather
+  than probed, since checking costs a call, so each reports what the last call
+  actually got back, clears on the next one that works, and expires after ten
+  minutes. That distinction exists because on 2026-11-22 the balance hit zero,
+  every answer failed, and this field said `live` throughout: key presence cannot
+  tell configured from funded.
 
-One sharp edge worth knowing: `db.get_connection()` at `server.py:193` sits
+One sharp edge worth knowing: in `status()`, `db.get_connection()` sits
 *outside* that try block, so if the database is unreachable `/status` raises and
 returns 500 itself. A 500 from `/status` is therefore a database signal, and an
 empty `chunks_by_pub` with a 200 is not.
@@ -40,13 +41,13 @@ one is how you conclude a node failed when you cannot see nodes at all.
 **LangSmith gives per-node spans.** LangGraph auto-instruments itself from
 `LANGCHAIN_TRACING_V2`, `LANGCHAIN_API_KEY` and `LANGCHAIN_PROJECT` with no code
 required, and three decorators add named spans on top: `@traceable` on
-`generate_answer` (`agent.py:101`), `embed_query` (`embed.py:50`) and `rerank`
-(`rerank.py:43`). This is the only place you can see `retrieve` succeed and
+`generate_answer` (`agent.py`), `embed_query` (`embed.py`) and `rerank`
+(`rerank.py`). This is the only place you can see `retrieve` succeed and
 `generate_answer` fail. README "LangSmith Tracing" has the setup and the shape of
 the trace tree.
 
 **OpenTelemetry gives one span per HTTP request and nothing finer.**
-`server.py:76-97` wires an OTLP exporter only when `OTEL_EXPORTER_OTLP_ENDPOINT`
+`_configure_telemetry` wires an OTLP exporter only when `OTEL_EXPORTER_OTLP_ENDPOINT`
 is set, and the only instrumentation is `FastAPIInstrumentor.instrument_app(app)`.
 No per-node spans come out of it, so a Jaeger trace cannot tell you which node
 failed. `docker-compose.yml` runs the `jaeger` service it points at, which
@@ -67,7 +68,7 @@ HTTP status.
 default allows. This is worth knowing before you go looking for a 90 second
 ceiling that does not exist.
 
-Three distinct outcomes, and they are not interchangeable:
+Four distinct outcomes, and they are not interchangeable:
 
 - The cost cap trips first. `CostBudgetExceeded` is caught and logged as
   `Cost cap tripped for thread <id>`, and the caller gets **503** with
@@ -81,10 +82,15 @@ Three distinct outcomes, and they are not interchangeable:
   no distinct type or code, so the message text is the only signal; any other
   `BadRequestError` still reaches the default handler rather than being
   mislabelled.
-- A rate limit or transport error reaches the generic handler and is logged as
-  `Graph execution failed for thread <id>` with a traceback.
-- Nothing retries. There is no retry, no backoff and no circuit breaker anywhere
-  in `src/`.
+- The key is turned down. Logged as `Anthropic rejected the key for thread <id>`,
+  the caller gets **503**, and `answering` goes to `key_rejected`.
+- Anything else the SDK raises, such as a rate limit or a dropped connection, is
+  logged as `Anthropic failed for thread <id>` with a traceback, and the caller
+  gets **503** with "Answer generation unavailable. Retry shortly." `answering`
+  is left alone, because one failed call says nothing about the next.
+
+Nothing in `src/` retries. The Anthropic SDK retries twice on its own before any
+of this happens; Voyage's client does not retry.
 
 **Recovery:** retry `POST /ask` with a new `thread_id`. Resuming the old thread
 re-enters at `human_review`, not at the failed generation. For a tripped cost cap,
@@ -110,11 +116,22 @@ back with it, so there is nothing to rebuild by hand. If the data itself is
 suspect, re-ingest (section 3); `upsert_chunk` is an upsert, so re-ingesting over
 existing rows is safe.
 
-## 3. Voyage rate limits, during ingest or a query
+## 3. Voyage turns a call down, during ingest or a query
 
 Both paths call the same API. `embed_texts` during ingest, `embed_query` at
-request time, both `voyage-3.5-lite` (`embed.py:11`). The Ragas judge embeds with
+request time, both `voyage-3.5-lite` (`EMBED_MODEL`). The Ragas judge embeds with
 `voyage-3`, which is a different model and only used by the eval.
+
+**Detection, ingest:** `ingest` goes to `error` and the log has
+`auto-ingest: failed at stage <pub>` with the cause. A bug kills the thread
+instead of being logged as a failure, but `ingest` still goes to `error`.
+
+**Detection, query:** a rejected key is logged as `Voyage rejected the key for
+thread <id>` and turns `answering` to `key_rejected`. Anything else, such as a
+rate limit, is logged as `Voyage failed for thread <id>` and leaves `answering`
+alone. The caller gets **503** both ways.
+
+**Recovery, rejected key:** replace `VOYAGE_API_KEY` and restart.
 
 **Recovery, ingest:** re-run it. `python -m taxcite ingest` takes optional
 publication ids, so `python -m taxcite ingest p501` redoes one. It is safe to
@@ -130,7 +147,7 @@ either mismatches the column or silently changes what "similar" means.
 
 ## 4. A human review that can never be resumed
 
-`server.py:137` is `_checkpointer = MemorySaver()` at module scope. Interrupt and
+`server.py` sets `_checkpointer = MemorySaver()` at module scope. Interrupt and
 resume therefore work **within one process and only while it lives**.
 
 Two ways this bites:
@@ -145,8 +162,8 @@ Two ways this bites:
 This looks like a client error and is not one.
 
 **Recovery:** start over with a new `POST /ask`. The real fix is a
-`PostgresSaver` on the same database, which `agent.py:194` and the comment at
-`server.py:136` both name; it is not wired up, so do not describe the deployment
+`PostgresSaver` on the same database, which `build_graph` and the comment above
+`_checkpointer` both name; it is not wired up, so do not describe the deployment
 as durable.
 
 ## 5. Retrieval finds nothing
