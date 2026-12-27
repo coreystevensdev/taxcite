@@ -232,15 +232,29 @@ function showAnswer({mode, why, text, cites, passages}) {
 function renderGate(threadId) {
   $("review").innerHTML = `
     <div class="gate">
-      <p>Nothing has been generated yet. Approving runs the model against the passages above;
+      <p id="gatenote" role="status">Nothing has been generated yet. Approving runs the model against the passages above;
          declining ends the run without spending anything.</p>
       <button type="button" id="approve">Approve and generate</button>
       <button type="button" class="no" id="decline">Decline</button>
     </div>`;
 
+  // Held here, not looked up later, when they could belong to a newer question.
+  const note = $("gatenote");
+  const approve = $("approve");
+  const decline = $("decline");
+  let declined = "The run ended at the gate. Nothing was generated and nothing was spent.";
+
+  // A decision that failed is still the person's to make, so the passages stay too.
+  const askAgain = (why) => {
+    declined = "The run ended at the gate. No answer was written.";  // the try may have cost money
+    note.textContent = why;
+    approve.textContent = "Approve and generate";
+    approve.disabled = decline.disabled = false;
+  };
+
   const decide = async (approved) => {
-    for (const id of ["approve", "decline"]) $(id).disabled = true;
-    if (approved) $("approve").textContent = "Generating";
+    approve.disabled = decline.disabled = true;
+    if (approved) approve.textContent = "Generating";
     try {
       const res = await fetch("/ask/resume", {
         method: "POST",
@@ -248,25 +262,28 @@ function renderGate(threadId) {
         body: JSON.stringify({thread_id: threadId, approved}),
       });
       const d = await res.json();
+      // The server has dropped this run, so there is nothing left to decide.
+      if (res.status === 404) {
+        showAnswer({mode: "unavailable", why: d.detail, text: "", cites: []});
+        return;
+      }
       if (!res.ok) {
-        showAnswer({mode: "unavailable", why: d.detail || `HTTP ${res.status}`, text: "", cites: []});
+        askAgain(d.detail || `HTTP ${res.status}`);
         return;
       }
       showAnswer({
         mode: approved ? "generated" : "declined",
-        why: approved
-          ? "Generated from the passages you approved."
-          : "The run ended at the gate. Nothing was generated and nothing was spent.",
+        why: approved ? "Generated from the passages you approved." : declined,
         text: d.answer || "",
         cites: (d.citations || []).map(c => `${pubName(c.pub_id)} p.${c.first_page}`),
       });
     } catch (e) {
-      showAnswer({mode: "error", why: "The request did not complete.", text: "", cites: []});
+      askAgain("The request did not complete.");
     }
   };
 
-  $("approve").addEventListener("click", () => decide(true));
-  $("decline").addEventListener("click", () => decide(false));
+  approve.addEventListener("click", () => decide(true));
+  decline.addEventListener("click", () => decide(false));
 }
 
 async function ask(question) {
