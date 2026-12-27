@@ -454,7 +454,14 @@ def ask_resume(request: Request, req: ResumeRequest) -> AskCompleteResponse:
         raise HTTPException(status_code=404, detail="No interrupted run found for this thread_id.")
 
     try:
-        _graph.invoke(Command(resume=req.approved), config=config)
+        if "generate_answer" in snapshot.next:
+            # An earlier approval failed, so the run is past its pause. LangGraph
+            # ignores a resume value there and generates whatever was decided, so
+            # this decision is recorded as the review's own.
+            _graph.update_state(config, {"human_approved": req.approved}, as_node="human_review")
+            _graph.invoke(None, config=config)
+        else:
+            _graph.invoke(Command(resume=req.approved), config=config)
     except CostBudgetExceeded as exc:
         _mark(_capped, "tripped")
         logger.warning("Cost cap tripped for thread %s: %s", req.thread_id, exc)

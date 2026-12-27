@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import queue
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import psycopg2
@@ -11,7 +12,9 @@ import httpx
 import pytest
 import voyageai.error
 from fastapi.testclient import TestClient
+from langgraph.checkpoint.memory import MemorySaver
 
+from taxcite.chunk import Chunk
 from taxcite.manifest import CORPUS
 from taxcite.server import app
 
@@ -690,6 +693,49 @@ class TestAskResume:
             )
 
         assert resp.status_code == 500
+
+
+_ANSWER = {"answer": "Yes, up to a limit.", "citations": []}
+
+
+@pytest.fixture
+def review(monkeypatch, no_outages):
+    """A question waiting for its decision in the real graph. What a second
+    decision does is up to LangGraph, so the mocks above cannot show it."""
+    from taxcite import agent, server
+
+    passage = Chunk(pub_id="p936", ordinal=0, first_page=2, last_page=2, text="Home interest.")
+    generate = MagicMock(return_value=_ANSWER)
+    monkeypatch.setattr(agent, "retrieve", lambda state: {"chunks": [passage]})
+    monkeypatch.setattr(agent, "generate_answer", lambda state: generate())
+    monkeypatch.setattr(server, "_graph", agent.build_graph(checkpointer=MemorySaver()))
+
+    client = TestClient(app)
+    thread_id = client.post("/ask", json={"question": "Is it deductible?"}).json()["thread_id"]
+
+    def decide(approved):
+        return client.post("/ask/resume", json={"thread_id": thread_id, "approved": approved})
+
+    return SimpleNamespace(decide=decide, generate=generate)
+
+
+class TestSecondDecision:
+    def test_a_decline_after_a_failed_approval_writes_nothing(self, review):
+        review.generate.side_effect = [RuntimeError("cut off"), _ANSWER]
+        assert review.decide(True).status_code == 500
+
+        resp = review.decide(False)
+
+        assert resp.status_code == 200
+        assert "not approved" in resp.json()["answer"]
+        assert review.generate.call_count == 1
+
+    def test_a_failed_approval_can_be_approved_again(self, review):
+        review.generate.side_effect = [RuntimeError("cut off"), _ANSWER]
+        assert review.decide(True).status_code == 500
+
+        assert review.decide(True).json()["answer"] == _ANSWER["answer"]
+        assert review.generate.call_count == 2
 
 
 class TestRateLimit:
