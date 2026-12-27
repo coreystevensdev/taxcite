@@ -522,6 +522,23 @@ class TestIngestThread:
 
             assert server._ingest["state"] == "error"  # not "running" for good
 
+    def test_a_database_that_refuses_the_connection_is_an_ingest_failure(self):
+        from taxcite import server
+
+        with (
+            patch.dict(server._ingest, {}, clear=True),
+            patch(
+                "taxcite.db.get_connection",
+                side_effect=psycopg2.OperationalError("too many clients already"),
+            ),
+            patch("taxcite.db.release_connection") as release,
+        ):
+            server._run_ingest_thread()
+
+            assert server._ingest["state"] == "error"
+            assert "too many clients" in server._ingest["error"]
+            release.assert_not_called()
+
 
 class TestAskResume:
     def test_a_rejected_anthropic_key_is_a_503_until_a_generation_gets_through(self, no_outages):

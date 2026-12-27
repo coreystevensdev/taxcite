@@ -119,8 +119,9 @@ def _run_ingest_thread() -> None:
     _ingest["state"] = "running"
     _ingest.pop("error", None)
     logger.info("auto-ingest: starting")
-    conn = db.get_connection()
+    conn = None
     try:
+        conn = db.get_connection()
         for pub in CORPUS:
             _ingest["stage"] = pub.pub_id
             path = fetch_publication(pub)
@@ -150,7 +151,8 @@ def _run_ingest_thread() -> None:
     finally:
         if _ingest["state"] == "running":
             _ingest["state"] = "error"  # a bug is taking the thread down
-        db.release_connection(conn)
+        if conn is not None:
+            db.release_connection(conn)
 
 
 def _configure_telemetry(app: FastAPI) -> None:

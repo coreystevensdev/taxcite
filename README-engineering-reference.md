@@ -1,7 +1,7 @@
 # Detailed engineering reference
 
 ![CI](https://github.com/coreystevensdev/taxcite/actions/workflows/tests.yml/badge.svg)
-![235 tests](https://img.shields.io/badge/tests-235-brightgreen)
+![236 tests](https://img.shields.io/badge/tests-236-brightgreen)
 
 [Live demo](https://taxcite.coreystevens.dev/) presents the recorded 50-question evaluation. See the [main README](README.md) for the project overview and setup.
 
