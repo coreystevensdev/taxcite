@@ -8,13 +8,17 @@ replied was told answering is not configured.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
-pytestmark = pytest.mark.skipif(not shutil.which("node"), reason="needs Node")
+# Not in CI, where a runner without Node has to fail and not quietly skip these.
+pytestmark = pytest.mark.skipif(
+    not shutil.which("node") and not os.getenv("CI"), reason="needs Node"
+)
 
 _REPORT = Path(__file__).resolve().parent.parent / "eval" / "report.json"
 _PAUSED = {
