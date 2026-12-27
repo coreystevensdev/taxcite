@@ -9,6 +9,12 @@ services:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h localhost -U taxcite -d taxcite"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
 
   api:
     build: .
@@ -25,8 +31,10 @@ services:
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4317}
       OTEL_SERVICE_NAME: taxcite
     depends_on:
-      - db
-      - jaeger
+      db:
+        condition: service_healthy
+      jaeger:
+        condition: service_started
 
   jaeger:
     image: jaegertracing/all-in-one:1.59
