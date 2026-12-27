@@ -26,6 +26,7 @@ from voyageai.error import VoyageError
 
 from taxcite.agent import AgentState, build_graph
 from taxcite.cost import CostBudgetExceeded
+from taxcite.manifest import CORPUS, Publication
 
 logger = logging.getLogger(__name__)
 
@@ -107,13 +108,17 @@ def _is_credit_exhausted(exc: anthropic.BadRequestError) -> bool:
     return getattr(exc, "type", None) == _BILLING or _CREDIT_EXHAUSTED in str(exc)
 
 
-def _run_ingest_thread() -> None:
-    """Populate the vector store from the IRS corpus. Runs once in a daemon thread."""
+def _missing_publications(chunk_counts: dict[str, int]) -> list[Publication]:
+    # A publication is committed whole, so one with any rows is finished.
+    return [pub for pub in CORPUS if pub.pub_id not in chunk_counts]
+
+
+def _run_ingest_thread(pubs: list[Publication]) -> None:
+    """Load these publications into the vector store. Runs once in a daemon thread."""
     from taxcite import db
     from taxcite.chunk import chunk_pages
     from taxcite.embed import embed_texts
     from taxcite.fetch import fetch_publication
-    from taxcite.manifest import CORPUS
     from taxcite.parse import parse_pdf
 
     _ingest["state"] = "running"
@@ -122,7 +127,7 @@ def _run_ingest_thread() -> None:
     conn = None
     try:
         conn = db.get_connection()
-        for pub in CORPUS:
+        for pub in pubs:
             _ingest["stage"] = pub.pub_id
             path = fetch_publication(pub)
             pages = parse_pdf(path)
@@ -193,14 +198,16 @@ async def lifespan(app: FastAPI):
         finally:
             db.release_connection(conn)
 
-        # On first boot (empty DB), populate the corpus in the background.
+        # Load what is missing in the background: the whole corpus on first boot, the
+        # rest of it after an ingest that died partway.
         # The server returns /health 200 immediately so Render's healthcheck
-        # doesn't time out. Queries return empty results until ingest completes.
-        if not chunk_counts and os.getenv("VOYAGE_API_KEY"):
-            t = threading.Thread(target=_run_ingest_thread, daemon=True)
+        # doesn't time out.
+        missing = _missing_publications(chunk_counts)
+        if missing and os.getenv("VOYAGE_API_KEY"):
+            t = threading.Thread(target=_run_ingest_thread, args=(missing,), daemon=True)
             t.start()
         else:
-            _ingest["state"] = "ready" if chunk_counts else "idle"
+            _ingest["state"] = "idle" if missing else "ready"
     yield
     if os.getenv("DATABASE_URL"):
         from taxcite import db
@@ -269,7 +276,7 @@ def health() -> dict:
 
 @app.get("/status")
 def status() -> dict:
-    """Ingest state: idle | running | ready | error. Ready means /ask is functional."""
+    """Ingest state: idle | running | ready | error. Ready means every publication is loaded."""
     counts: dict = {}
     database_down = False
     if os.getenv("DATABASE_URL"):
@@ -309,6 +316,9 @@ def status() -> dict:
         answering = "capped"
     elif _degraded(_voyage_key, "rejected") or _degraded(_anthropic_key, "rejected"):
         answering = "key_rejected"
+    elif os.getenv("DATABASE_URL") and _missing_publications(counts):
+        # Last, because chunks_by_pub shows it too and the others appear nowhere else.
+        answering = "not_ready"
     else:
         answering = "live"
 

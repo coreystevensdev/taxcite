@@ -161,6 +161,7 @@ const RECORDED = new Map();
 const NOT_LIVE = {
   not_configured: "Answering is not configured on this deployment",
   database_down: "This deployment cannot reach its database",
+  not_ready: "This deployment has not finished loading its publications",
   no_credits: "This deployment is out of model credits",
   capped: "This deployment has reached its spending limit",
   key_rejected: "A service this deployment needs turned down its key",

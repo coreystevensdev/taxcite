@@ -21,6 +21,7 @@ REPORT = Path(__file__).resolve().parent.parent / "eval" / "report.json"
 def client(monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("VOYAGE_API_KEY", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
     from taxcite.server import app
 
     return TestClient(app)
@@ -44,6 +45,24 @@ def test_one_key_alone_is_not_live(client, monkeypatch):
     monkeypatch.setenv("VOYAGE_API_KEY", "pa-test")
 
     assert client.get("/status").json()["answering"] == "not_configured"
+
+
+def test_status_is_not_live_until_every_publication_is_loaded(client, monkeypatch):
+    from taxcite import db
+    from taxcite.manifest import CORPUS
+
+    loaded = {pub.pub_id: 120 for pub in CORPUS[:-1]}
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    monkeypatch.setenv("VOYAGE_API_KEY", "pa-test")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://nobody@localhost/nothing")
+    monkeypatch.setattr(db, "get_connection", lambda: object())
+    monkeypatch.setattr(db, "release_connection", lambda c: None)
+    monkeypatch.setattr(db, "count_chunks", lambda c: loaded)
+
+    assert client.get("/status").json()["answering"] == "not_ready"
+
+    loaded[CORPUS[-1].pub_id] = 120
+    assert client.get("/status").json()["answering"] == "live"
 
 
 def test_status_says_no_credits_once_a_generation_was_refused_on_balance(client, monkeypatch):

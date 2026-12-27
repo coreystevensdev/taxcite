@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import queue
 from unittest.mock import MagicMock, patch
 
 import psycopg2
@@ -11,6 +12,7 @@ import pytest
 import voyageai.error
 from fastapi.testclient import TestClient
 
+from taxcite.manifest import CORPUS
 from taxcite.server import app
 
 _BASE_STATE = {
@@ -93,9 +95,13 @@ def configured_deployment(monkeypatch):
     """These tests patch the graph, so the vendor keys never get used. /ask now
     refuses up front when they are unset, which is a precondition these tests
     always assumed and never stated. tests/test_ask_without_keys.py covers the
-    unset case."""
+    unset case.
+
+    CI points DATABASE_URL at an empty Postgres, where /status is never live. A
+    test that wants a database sets one."""
     monkeypatch.setenv("VOYAGE_API_KEY", "test-voyage-key")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-anthropic-key")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
 
 
 @pytest.fixture
@@ -393,7 +399,7 @@ class TestIngestThread:
                 side_effect=voyageai.error.AuthenticationError("Provided API key is invalid."),
             ),
         ):
-            server._run_ingest_thread()
+            server._run_ingest_thread(list(CORPUS))
 
             assert server._ingest["state"] == "error"
             assert "AuthenticationError" in server._ingest["error"]
@@ -413,7 +419,7 @@ class TestIngestThread:
             patch("taxcite.fetch.fetch_publication", side_effect=RuntimeError("HTTP 404 from IRS")),
         ):
             mock_conn.return_value = MagicMock()
-            server._run_ingest_thread()
+            server._run_ingest_thread(list(CORPUS))
 
             assert server._ingest["state"] == "error"
             assert server._ingest["stage"]  # first pub in CORPUS
@@ -456,7 +462,6 @@ class TestIngestThread:
 
         with (
             patch.dict(server._ingest, {}, clear=True),
-            patch("taxcite.manifest.CORPUS", (pub,)),
             patch("taxcite.fetch.fetch_publication", return_value="ignored-path"),
             patch("taxcite.parse.parse_pdf", return_value=[]),
             patch("taxcite.chunk.chunk_pages", return_value=chunks),
@@ -466,7 +471,7 @@ class TestIngestThread:
             patch("taxcite.db.upsert_chunk") as mock_upsert,
             patch("taxcite.db.prune_chunks") as mock_prune,
         ):
-            server._run_ingest_thread()
+            server._run_ingest_thread([pub])
 
             assert server._ingest["state"] == "ready"
             assert mock_upsert.call_count == len(chunks)
@@ -487,7 +492,6 @@ class TestIngestThread:
 
         with (
             patch.dict(server._ingest, {}, clear=True),
-            patch("taxcite.manifest.CORPUS", (pub,)),
             patch("taxcite.fetch.fetch_publication", return_value="ignored-path"),
             patch("taxcite.parse.parse_pdf", return_value=[]),
             patch("taxcite.chunk.chunk_pages", return_value=chunks),
@@ -499,7 +503,7 @@ class TestIngestThread:
                 "taxcite.db.prune_chunks", side_effect=psycopg2.OperationalError("connection reset")
             ),
         ):
-            server._run_ingest_thread()
+            server._run_ingest_thread([pub])
 
             assert server._ingest["state"] == "error"
             conn.rollback.assert_called_once()
@@ -518,7 +522,7 @@ class TestIngestThread:
             patch("taxcite.fetch.fetch_publication", side_effect=AttributeError("real bug")),
         ):
             with pytest.raises(AttributeError):
-                server._run_ingest_thread()
+                server._run_ingest_thread(list(CORPUS))
 
             assert server._ingest["state"] == "error"  # not "running" for good
 
@@ -533,7 +537,7 @@ class TestIngestThread:
             ),
             patch("taxcite.db.release_connection") as release,
         ):
-            server._run_ingest_thread()
+            server._run_ingest_thread(list(CORPUS))
 
             assert server._ingest["state"] == "error"
             assert "too many clients" in server._ingest["error"]
@@ -859,7 +863,7 @@ def test_cold_start_migrates_and_starts_ingest_on_an_empty_corpus(monkeypatch):
     calls = _stub_db(monkeypatch, chunk_counts={})
 
     started = _threading.Event()
-    monkeypatch.setattr(srv, "_run_ingest_thread", started.set)
+    monkeypatch.setattr(srv, "_run_ingest_thread", lambda pubs: started.set())
 
     with TestClient(app):
         pass
@@ -877,10 +881,10 @@ def test_cold_start_with_a_populated_corpus_starts_no_ingest(monkeypatch):
 
     monkeypatch.setenv("DATABASE_URL", "postgresql://nobody@localhost/nothing")
     monkeypatch.setenv("VOYAGE_API_KEY", "test-key")
-    calls = _stub_db(monkeypatch, chunk_counts={"p936": 120})
+    calls = _stub_db(monkeypatch, chunk_counts={pub.pub_id: 120 for pub in CORPUS})
 
     ran = []
-    monkeypatch.setattr(srv, "_run_ingest_thread", lambda: ran.append(1))
+    monkeypatch.setattr(srv, "_run_ingest_thread", ran.append)
 
     with TestClient(app):
         pass
@@ -891,6 +895,32 @@ def test_cold_start_with_a_populated_corpus_starts_no_ingest(monkeypatch):
     assert srv._ingest["state"] == "ready"
     assert calls["migrated"] == 1
     assert calls["closed"] == 1
+
+
+def test_a_restart_loads_only_what_an_unfinished_ingest_left_out(monkeypatch):
+    from taxcite import server as srv
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://nobody@localhost/nothing")
+    monkeypatch.setenv("VOYAGE_API_KEY", "test-key")
+    _stub_db(monkeypatch, chunk_counts={pub.pub_id: 120 for pub in CORPUS[:-2]})
+
+    started = queue.SimpleQueue()
+    monkeypatch.setattr(srv, "_run_ingest_thread", started.put)
+
+    with TestClient(app):
+        assert started.get(timeout=5.0) == list(CORPUS[-2:])
+
+
+def test_a_half_loaded_corpus_does_not_count_as_ready(monkeypatch):
+    from taxcite import server as srv
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://nobody@localhost/nothing")
+    monkeypatch.delenv("VOYAGE_API_KEY")
+    monkeypatch.setitem(srv._ingest, "state", "running")
+    _stub_db(monkeypatch, chunk_counts={"p936": 120})
+
+    with TestClient(app):
+        assert srv._ingest["state"] == "idle"
 
 
 class TestResumeDegradation:
