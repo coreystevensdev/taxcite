@@ -159,6 +159,7 @@ const RECORDED = new Map();
 
 // Why the page shows a recorded answer, by /status's word for it.
 const NOT_LIVE = {
+  not_configured: "Answering is not configured on this deployment",
   no_credits: "This deployment is out of model credits",
   capped: "This deployment has reached its spending limit",
   key_rejected: "A service this deployment needs turned down its key",
@@ -312,7 +313,7 @@ async function ask(question) {
     // Answering is off, so the only honest answers are the ones already run.
     // Matched loosely, because nobody types one of fifty questions verbatim.
     await reportLoaded;
-    const reason = NOT_LIVE[answering] || "Answering is not configured on this deployment";
+    const reason = NOT_LIVE[answering] || "This page could not check whether live answers are on";
     const key = question.trim().toLowerCase().replace(/[^a-z0-9 ]/g, "");
     let hit = RECORDED.get(key);
     if (!hit) {

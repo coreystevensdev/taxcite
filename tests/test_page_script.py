@@ -20,10 +20,10 @@ _REPORT = Path(__file__).resolve().parent.parent / "eval" / "report.json"
 _CITATION = {"pub_id": "p936", "first_page": 2, "last_page": 2}
 
 
-def _ask_the_page(answering: str) -> dict:
+def _ask_the_page(answering: str | None) -> dict:
     replies = {
         "question": json.loads(_REPORT.read_text())["per_question"][0]["user_input"],
-        "/status": {"answering": answering},
+        "/status": answering and {"answering": answering},
         "/ask": {
             "status": "awaiting_review",
             "thread_id": "t1",
@@ -57,6 +57,7 @@ def test_a_finished_answer_names_its_publication_the_way_the_irs_does():
         ("no_credits", "out of model credits"),
         ("capped", "spending limit"),
         ("key_rejected", "turned down its key"),
+        (None, "could not check"),
     ],
 )
 def test_a_recorded_answer_gives_the_real_reason_nothing_ran(answering, reason):

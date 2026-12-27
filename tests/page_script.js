@@ -25,7 +25,7 @@ vm.runInNewContext(fs.readFileSync(path.join(root, "src/taxcite/web/app.js"), "u
   fetch: async url => {
     requested.push(url);
     if (!url.startsWith("/ask")) await new Promise(resolve => { arrive[url] = resolve; });
-    return {ok: true, json: async () => replies[url]};
+    return {ok: replies[url] !== null, json: async () => replies[url]};
   },
 });
 
