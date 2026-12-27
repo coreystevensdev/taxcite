@@ -1,7 +1,7 @@
 # TaxCite
 
 [![CI](https://github.com/coreystevensdev/taxcite/actions/workflows/tests.yml/badge.svg)](https://github.com/coreystevensdev/taxcite/actions/workflows/tests.yml)
-![237 tests](https://img.shields.io/badge/tests-237-brightgreen)
+![251 tests](https://img.shields.io/badge/tests-251-brightgreen)
 
 Ask a US tax question and get an answer that names the IRS publication and page it came from, so you can check it yourself.
 
@@ -76,11 +76,11 @@ cp .env.example .env     # add your Anthropic and Voyage AI keys
 docker compose up -d     # then open http://localhost:8000
 ```
 
-The first start downloads and indexes the 14 publications, which takes about 5 to 10 minutes. `/status` shows the progress.
+The first start downloads and indexes the 14 publications, which takes about 5 to 10 minutes. `/status` shows the progress. If it is interrupted, the next start loads the rest.
 
 ## Testing
 
-237 tests (pytest), including tests against a real PostgreSQL database. CI requires 100% statement and branch coverage.
+251 tests (pytest), including tests against a real PostgreSQL database. CI requires 100% statement and branch coverage.
 
 AI tools helped with development. The evaluation is what found the search and page-reading bugs.
 
