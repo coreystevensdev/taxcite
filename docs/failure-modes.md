@@ -49,7 +49,7 @@ the trace tree.
 `server.py:76-97` wires an OTLP exporter only when `OTEL_EXPORTER_OTLP_ENDPOINT`
 is set, and the only instrumentation is `FastAPIInstrumentor.instrument_app(app)`.
 No per-node spans come out of it, so a Jaeger trace cannot tell you which node
-failed. `docker-compose.yml:31` runs the `jaeger` service it points at, which
+failed. `docker-compose.yml` runs the `jaeger` service it points at, which
 means those spans exist in the compose stack and not in the deployed container.
 
 **Both default to off.** `LANGCHAIN_TRACING_V2` defaults to `false` in compose and

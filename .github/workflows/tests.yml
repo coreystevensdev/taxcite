@@ -98,7 +98,7 @@ jobs:
           [ -n "$n" ] || { echo "could not parse a count out of pytest"; exit 1; }
           fail=0
           grep -q "tests-$n-brightgreen" README.md || { echo "badge does not say $n"; fail=1; }
-          grep -q "$n tests (pytest)" README.md || { echo "overview line does not say $n"; fail=1; }
+          grep -q "$n tests (pytest)" README.md || { echo "testing section does not say $n"; fail=1; }
           [ "$fail" = 0 ] || { echo "pytest collects $n. Update both spots in README.md."; exit 1; }
           echo "README agrees with pytest: $n"
 
@@ -129,3 +129,14 @@ jobs:
           curl -fsS -o /dev/null http://127.0.0.1:8099/
           curl -fsS http://127.0.0.1:8099/eval/report.json | head -c 80
           docker rm -f smoke
+
+      # The README's own commands. The template's keys are blank, so no publication
+      # is loaded, nothing here costs money, and /status must not claim to be live.
+      - name: The README quickstart starts
+        run: |
+          cp .env.example .env
+          docker compose up -d --build --wait --wait-timeout 180 || { docker compose logs; exit 1; }
+          curl -fsS --retry 24 --retry-delay 5 --retry-all-errors http://127.0.0.1:8000/health \
+            || { docker compose logs; exit 1; }
+          curl -fsS http://127.0.0.1:8000/status | grep not_configured
+          docker compose down -v
