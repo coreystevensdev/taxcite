@@ -199,9 +199,8 @@ async def lifespan(app: FastAPI):
             db.release_connection(conn)
 
         # Load what is missing in the background: the whole corpus on first boot, the
-        # rest of it after an ingest that died partway.
-        # The server returns /health 200 immediately so Render's healthcheck
-        # doesn't time out.
+        # rest of it after an ingest that died partway. /health has to answer in the
+        # meantime, because the deploy gives up on it after two minutes.
         missing = _missing_publications(chunk_counts)
         if missing and os.getenv("VOYAGE_API_KEY"):
             t = threading.Thread(target=_run_ingest_thread, args=(missing,), daemon=True)

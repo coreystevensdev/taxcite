@@ -935,8 +935,8 @@ def test_cold_start_migrates_and_starts_ingest_on_an_empty_corpus(monkeypatch):
     with TestClient(app):
         pass
 
-    # The whole point of backgrounding this: /health answers 200 immediately so
-    # Render's healthcheck does not time out while the corpus loads.
+    # The whole point of backgrounding this: /health answers 200 immediately, so
+    # the deploy's check does not time out while the corpus loads.
     assert started.wait(timeout=5.0), "ingest thread never ran"
     assert calls["migrated"] == 1
     assert calls["released"] == 1
