@@ -59,6 +59,13 @@ def test_a_question_asked_before_status_replies_still_gets_a_live_answer():
     assert shown["mode"] == "paused for review"
 
 
+def test_a_page_opened_early_goes_live_once_the_server_is_ready():
+    early, later = _use_the_page(["not_ready", "live"], "ask")
+
+    assert early["mode"] == "recorded"
+    assert later["mode"] == "paused for review"
+
+
 def test_a_finished_answer_names_its_publication_the_way_the_irs_does():
     assert "Pub. 936 p.2" in _use_the_page(["live"], "approve")[-1]["cites"]
 

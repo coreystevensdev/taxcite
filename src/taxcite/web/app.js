@@ -293,7 +293,12 @@ async function ask(question) {
   btn.textContent = "Asking";
 
   try {
-    const answering = await statusLoaded;
+    // Asked every time, or a page opened while the server was still loading would
+    // never find out that it finished.
+    const answering = await fetch("/status")
+      .then(r => r.ok ? r.json() : {})
+      .then(s => s.answering)
+      .catch(() => {});
     if (answering === "live") {
       const res = await fetch("/ask", {
         method: "POST",
@@ -397,12 +402,7 @@ function wireAsk() {
     `<a href="#evalhead">See where it did worst</a>.`;
 }
 
-// ask() waits for both, so a question typed before they load gets the same answer.
-const statusLoaded = fetch("/status")
-  .then(r => r.ok ? r.json() : {})
-  .then(s => s.answering)
-  .catch(() => {});
-
+// ask() waits for this, so a question typed before it loads gets the same answer.
 const reportLoaded = fetch("/eval/report.json")
   .then(r => r.ok ? r.json() : Promise.reject(new Error(r.status)))
   .then(d => { data = d; renderAggregate(); renderList(); wireAsk(); })
