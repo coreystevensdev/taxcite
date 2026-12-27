@@ -115,3 +115,18 @@ def test_status_survives_a_database_with_no_schema_yet(client, monkeypatch):
     body = resp.json()
     assert body["chunks_by_pub"] == {}
     assert body["answering"] == "not_configured"
+
+
+def test_status_says_the_database_is_down_instead_of_failing(client, monkeypatch):
+    """Port 1 refuses the connection, which is what a stopped Postgres does."""
+    from taxcite import db
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    monkeypatch.setenv("VOYAGE_API_KEY", "pa-test")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://nobody@127.0.0.1:1/nothing")
+    monkeypatch.setattr(db, "_pool", None)
+
+    resp = client.get("/status")
+
+    assert resp.status_code == 200
+    assert resp.json()["answering"] == "database_down"

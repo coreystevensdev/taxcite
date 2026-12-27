@@ -271,23 +271,31 @@ def health() -> dict:
 def status() -> dict:
     """Ingest state: idle | running | ready | error. Ready means /ask is functional."""
     counts: dict = {}
+    database_down = False
     if os.getenv("DATABASE_URL"):
         from taxcite import db
-        conn = db.get_connection()
+        conn = None
         try:
+            conn = db.get_connection()
             counts = db.count_chunks(conn)
-        except psycopg2.Error:
+        except psycopg2.errors.UndefinedTable:
             # Before the first ingest the chunks table does not exist. This is
             # the endpoint you check to find that out, so it reports an empty
             # corpus rather than being the thing that fails.
             logger.info("chunk counts unavailable; corpus not ingested yet")
+        except psycopg2.Error as exc:
+            database_down = True
+            logger.warning("Database unavailable for /status: %s", exc)
         finally:
-            db.release_connection(conn)
+            if conn is not None:
+                db.release_connection(conn)
 
     # The page needs to know this before it renders a control that may not work.
     # Names only, never values: this endpoint is public.
     if not all(os.environ.get(k) for k in _REQUIRED_KEYS):
         answering = "not_configured"
+    elif database_down:
+        answering = "database_down"
     elif _degraded(_billing, "blocked"):
         # Observed, not probed: checking a balance costs a call, so this reports
         # what the last generation actually got back.

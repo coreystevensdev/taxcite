@@ -54,6 +54,7 @@ def test_a_finished_answer_names_its_publication_the_way_the_irs_does():
     "answering,reason",
     [
         ("not_configured", "not configured"),
+        ("database_down", "cannot reach its database"),
         ("no_credits", "out of model credits"),
         ("capped", "spending limit"),
         ("key_rejected", "turned down its key"),
