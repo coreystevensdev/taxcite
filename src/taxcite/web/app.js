@@ -27,6 +27,9 @@ function pubOf(text) {
   return m ? "Pub. " + (m[1] || m[2]) : null;
 }
 
+// The corpus calls Publication 936 "p936".
+const pubName = (id) => "Pub. " + String(id ?? "").replace(/^p/, "");
+
 function renderAggregate() {
   const m = data.metrics;
   const zeros = data.per_question.flatMap(q =>
@@ -153,7 +156,14 @@ $("sorts").addEventListener("click", (e) => {
 });
 
 const RECORDED = new Map();
-let answering = "not_configured";
+
+// Why the page shows a recorded answer, by /status's word for it.
+const NOT_LIVE = {
+  not_configured: "Answering is not configured on this deployment",
+  no_credits: "This deployment is out of model credits",
+  capped: "This deployment has reached its spending limit",
+  key_rejected: "A service this deployment needs turned down its key",
+};
 
 function citeChips(contexts) {
   const pubs = [];
@@ -186,7 +196,7 @@ function renderPassages(chunks) {
       return `<article class="pcard">` +
         `<header>` +
           `<span class="pn">${i + 1}</span>` +
-          `<span class="ppub">Pub. ${esc(String(c.pub_id ?? "").replace(/^p/, ""))}</span>` +
+          `<span class="ppub">${esc(pubName(c.pub_id))}</span>` +
           `<span class="ppg">${esc(c.pages)}</span>` +
         `</header>` +
         `<p class="pbody" id="pb${i}">${esc(cut ? full.slice(0, PREVIEW_CHARS) + "\u2026" : full)}</p>` +
@@ -246,7 +256,7 @@ function renderGate(threadId) {
           ? "Generated from the passages you approved."
           : "The run ended at the gate. Nothing was generated and nothing was spent.",
         text: d.answer || "",
-        cites: (d.citations || []).map(c => `Pub. ${c.pub_id} p.${c.first_page}`),
+        cites: (d.citations || []).map(c => `${pubName(c.pub_id)} p.${c.first_page}`),
       });
     } catch (e) {
       showAnswer({mode: "error", why: "The request did not complete.", text: "", cites: []});
@@ -264,6 +274,7 @@ async function ask(question) {
   btn.textContent = "Asking";
 
   try {
+    const answering = await statusLoaded;
     if (answering === "live") {
       const res = await fetch("/ask", {
         method: "POST",
@@ -283,7 +294,7 @@ async function ask(question) {
           mode: "paused for review",
           why: "Retrieval ran and the graph stopped before generating. These are the passages it would use.",
           text: "",
-          cites: [...new Set((d.chunks_preview || []).map(c => `Pub. ${c.pub_id.replace(/^p/, "")}`))],
+          cites: [...new Set((d.chunks_preview || []).map(c => pubName(c.pub_id)))],
           passages: d.chunks_preview || [],
         });
         renderGate(d.thread_id);
@@ -294,13 +305,15 @@ async function ask(question) {
         mode: "live",
         why: "Generated now, from the embedded corpus.",
         text: d.answer || "",
-        cites: (d.citations || []).map(c => `Pub. ${c.pub_id} p.${c.first_page}`),
+        cites: (d.citations || []).map(c => `${pubName(c.pub_id)} p.${c.first_page}`),
       });
       return;
     }
 
     // Answering is off, so the only honest answers are the ones already run.
     // Matched loosely, because nobody types one of fifty questions verbatim.
+    await reportLoaded;
+    const reason = NOT_LIVE[answering] || "This page could not check whether live answers are on";
     const key = question.trim().toLowerCase().replace(/[^a-z0-9 ]/g, "");
     let hit = RECORDED.get(key);
     if (!hit) {
@@ -316,14 +329,14 @@ async function ask(question) {
     if (hit) {
       showAnswer({
         mode: "recorded",
-        why: `Answering is not configured on this deployment, so this is the run already on record for "${hit.user_input}". Not generated now.`,
+        why: `${reason}, so this is the run already on record for "${hit.user_input}". Not generated now.`,
         text: hit.response,
         cites: citeChips(hit.retrieved_contexts),
       });
     } else {
       showAnswer({
         mode: "not recorded",
-        why: "Answering is not configured on this deployment, and that question is not one of the fifty already run. Pick one below, or read the scored runs underneath.",
+        why: `${reason}, and that question is not one of the fifty already run. Pick one below, or read the scored runs underneath.`,
         text: "",
         cites: [],
       });
@@ -365,12 +378,13 @@ function wireAsk() {
     `<a href="#evalhead">See where it did worst</a>.`;
 }
 
-fetch("/status")
-  .then(r => r.ok ? r.json() : {answering: "not_configured"})
-  .then(s => { answering = s.answering || "not_configured"; })
+// ask() waits for both, so a question typed before they load gets the same answer.
+const statusLoaded = fetch("/status")
+  .then(r => r.ok ? r.json() : {})
+  .then(s => s.answering)
   .catch(() => {});
 
-fetch("/eval/report.json")
+const reportLoaded = fetch("/eval/report.json")
   .then(r => r.ok ? r.json() : Promise.reject(new Error(r.status)))
   .then(d => { data = d; renderAggregate(); renderList(); wireAsk(); })
   .catch(() => { $("loading").textContent = "The eval report could not be loaded."; });

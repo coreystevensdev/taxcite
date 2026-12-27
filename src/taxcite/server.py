@@ -21,6 +21,8 @@ from pydantic import BaseModel, Field, field_validator
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
+from voyageai.error import AuthenticationError as VoyageKeyRejected
+from voyageai.error import VoyageError
 
 from taxcite.agent import AgentState, build_graph
 from taxcite.cost import CostBudgetExceeded
@@ -50,6 +52,11 @@ _billing: dict[str, object] = {"blocked": False, "at": None}
 # failure the comment above it warns about one outage earlier.
 _capped: dict[str, object] = {"tripped": False, "at": None}
 
+# Set when a vendor turns down its key. One flag each, because /ask only proves
+# the Voyage key works and /ask/resume only the Anthropic one.
+_voyage_key: dict[str, object] = {"rejected": False, "at": None}
+_anthropic_key: dict[str, object] = {"rejected": False, "at": None}
+
 # Both flags are observations, not probes: asking Anthropic for a balance, or a
 # cap for its remaining budget, costs a call. So a failure records the time and
 # /status believes it for this long, which is a circuit breaker's half-open
@@ -62,6 +69,11 @@ _DEGRADED_TTL_SECONDS = 600
 def _mark(flag: dict[str, object], key: str) -> None:
     flag[key] = True
     flag["at"] = time.monotonic()
+
+
+def _clear(flag: dict[str, object], key: str) -> None:
+    flag[key] = False
+    flag["at"] = None
 
 
 def _degraded(flag: dict[str, object], key: str) -> bool:
@@ -107,8 +119,9 @@ def _run_ingest_thread() -> None:
     _ingest["state"] = "running"
     _ingest.pop("error", None)
     logger.info("auto-ingest: starting")
-    conn = db.get_connection()
+    conn = None
     try:
+        conn = db.get_connection()
         for pub in CORPUS:
             _ingest["stage"] = pub.pub_id
             path = fetch_publication(pub)
@@ -127,15 +140,19 @@ def _run_ingest_thread() -> None:
         _ingest["state"] = "ready"
         _ingest.pop("stage", None)
         logger.info("auto-ingest: complete")
-    except (RuntimeError, OSError, psycopg2.Error) as exc:
+    except (RuntimeError, OSError, psycopg2.Error, VoyageError) as exc:
         # Covers FetchError/EmbeddingError/CostBudgetExceeded (RuntimeError
-        # subclasses), pdfplumber file I/O (OSError), and DB errors.
+        # subclasses), pdfplumber file I/O (OSError), DB errors, and Voyage's
+        # own errors, which descend from Exception.
         _ingest["state"] = "error"
         # Surface the cause at the thread boundary so /status can report which stage failed.
         _ingest["error"] = f"{type(exc).__name__}: {exc}"
         logger.exception("auto-ingest: failed at stage %s", _ingest.get("stage"))
     finally:
-        db.release_connection(conn)
+        if _ingest["state"] == "running":
+            _ingest["state"] = "error"  # a bug is taking the thread down
+        if conn is not None:
+            db.release_connection(conn)
 
 
 def _configure_telemetry(app: FastAPI) -> None:
@@ -282,6 +299,8 @@ def status() -> dict:
         # Reporting the cap while the account is empty would send a reader to
         # fix the wrong thing.
         answering = "capped"
+    elif _degraded(_voyage_key, "rejected") or _degraded(_anthropic_key, "rejected"):
+        answering = "key_rejected"
     else:
         answering = "live"
 
@@ -303,6 +322,8 @@ def status() -> dict:
 # a KeyError and reaches the caller as a 500 with a stack trace. Checked up front
 # instead, so a deployment without them says so rather than looking broken.
 _REQUIRED_KEYS = ("VOYAGE_API_KEY", "ANTHROPIC_API_KEY")
+
+_KEY_REJECTED = "Question answering is unavailable: a service it needs turned down this deployment's key."
 
 
 def _require_vendor_keys() -> None:
@@ -352,6 +373,13 @@ def ask(request: Request, req: AskRequest) -> AskCompleteResponse | AskAwaitingR
             status_code=503,
             detail="Answer generation is unavailable: this deployment is out of model credits.",
         ) from exc
+    except VoyageKeyRejected as exc:
+        _mark(_voyage_key, "rejected")
+        logger.error("Voyage rejected the key for thread %s", thread_id)
+        raise HTTPException(status_code=503, detail=_KEY_REJECTED) from exc
+    except VoyageError as exc:
+        logger.exception("Voyage failed for thread %s", thread_id)
+        raise HTTPException(status_code=503, detail="Search unavailable. Retry shortly.") from exc
     except psycopg2.OperationalError as exc:
         # DB is unreachable or down: a dependency failure, not a server bug.
         logger.exception("Database unavailable for thread %s", thread_id)
@@ -361,12 +389,15 @@ def ask(request: Request, req: AskRequest) -> AskCompleteResponse | AskAwaitingR
         logger.exception("Graph execution failed for thread %s", thread_id)
         raise HTTPException(status_code=500, detail="Graph execution failed. Check server logs.") from exc
 
-    # Deliberately clears neither flag. This path stops at the human_review
-    # interrupt, so it never calls Anthropic and never spends against
-    # generation_cap. It used to clear both, which meant an /ask after a refusal
-    # put /status back to "live" while generation was still broken, and the five
-    # caps are independent, so passing query_embed_cap says nothing about the
-    # one that tripped. Only /ask/resume observes either, so only it clears.
+    _clear(_voyage_key, "rejected")
+
+    # Deliberately clears neither _billing nor _capped. This path stops at the
+    # human_review interrupt, so it never calls Anthropic and never spends
+    # against generation_cap. It used to clear both, which meant an /ask after a
+    # refusal put /status back to "live" while generation was still broken, and
+    # the five caps are independent, so passing query_embed_cap says nothing
+    # about the one that tripped. Only /ask/resume observes either, so only it
+    # clears.
     snapshot = _graph.get_state(config)
 
     if snapshot.next:
@@ -425,6 +456,13 @@ def ask_resume(request: Request, req: ResumeRequest) -> AskCompleteResponse:
             status_code=503,
             detail="Answer generation is unavailable: this deployment is out of model credits.",
         ) from exc
+    except anthropic.AuthenticationError as exc:
+        _mark(_anthropic_key, "rejected")
+        logger.error("Anthropic rejected the key for thread %s", req.thread_id)
+        raise HTTPException(status_code=503, detail=_KEY_REJECTED) from exc
+    except anthropic.APIError as exc:
+        logger.exception("Anthropic failed for thread %s", req.thread_id)
+        raise HTTPException(status_code=503, detail="Answer generation unavailable. Retry shortly.") from exc
     except psycopg2.OperationalError as exc:
         # DB is unreachable or down: a dependency failure, not a server bug.
         logger.exception("Database unavailable for thread %s", req.thread_id)
@@ -434,12 +472,12 @@ def ask_resume(request: Request, req: ResumeRequest) -> AskCompleteResponse:
         logger.exception("Graph resume failed for thread %s", req.thread_id)
         raise HTTPException(status_code=500, detail="Graph resume failed. Check server logs.") from exc
 
-    # This path generated an answer, so it is the only one that has seen both
-    # a funded account and a cap with budget left.
-    _billing["blocked"] = False
-    _billing["at"] = None
-    _capped["tripped"] = False
-    _capped["at"] = None
+    if req.approved:
+        # An answer was generated, so this is the only path that has seen a
+        # funded account, a cap with budget left and an Anthropic key that works.
+        _clear(_billing, "blocked")
+        _clear(_capped, "tripped")
+        _clear(_anthropic_key, "rejected")
     values = _graph.get_state(config).values
     return AskCompleteResponse(
         answer=values.get("answer", ""),
