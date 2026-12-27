@@ -227,6 +227,11 @@ _configure_telemetry(app)
 _checkpointer = MemorySaver()
 _graph = build_graph(checkpointer=_checkpointer)
 
+# Runs with a decision under way. The checkpointer would let two approvals load
+# the same paused run and pay for an answer each. Per process, like the runs.
+_deciding: set[str] = set()
+_deciding_lock = threading.Lock()
+
 
 class AskRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=2000)
@@ -447,6 +452,17 @@ def ask(request: Request, req: AskRequest) -> AskCompleteResponse | AskAwaitingR
 @limiter.limit("20/minute")
 def ask_resume(request: Request, req: ResumeRequest) -> AskCompleteResponse:
     """Resume a graph run paused at the human_review interrupt."""
+    with _deciding_lock:
+        if req.thread_id in _deciding:
+            raise HTTPException(status_code=409, detail="This question is already being answered.")
+        _deciding.add(req.thread_id)
+    try:
+        return _decide(req)
+    finally:
+        _deciding.discard(req.thread_id)
+
+
+def _decide(req: ResumeRequest) -> AskCompleteResponse:
     config = {"configurable": {"thread_id": req.thread_id}}
 
     snapshot = _graph.get_state(config)

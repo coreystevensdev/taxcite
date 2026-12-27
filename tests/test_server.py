@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import queue
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -736,6 +738,25 @@ class TestSecondDecision:
 
         assert review.decide(True).json()["answer"] == _ANSWER["answer"]
         assert review.generate.call_count == 2
+
+    def test_two_approvals_at_once_pay_for_one_answer(self, review):
+        writing, finish = threading.Event(), threading.Event()
+
+        def write():
+            writing.set()
+            finish.wait(timeout=5)
+            return _ANSWER
+
+        review.generate.side_effect = write
+        with ThreadPoolExecutor() as pool:
+            first = pool.submit(review.decide, True)
+            assert writing.wait(timeout=5)
+            second = review.decide(True)
+            finish.set()
+
+        assert second.status_code == 409
+        assert first.result().json()["answer"] == _ANSWER["answer"]
+        assert review.generate.call_count == 1
 
 
 class TestRateLimit:
