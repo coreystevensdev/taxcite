@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 
+import httpx
 import pytest
 
 from taxcite.fetch import FetchError, _read_meta, fetch_publication
@@ -60,7 +61,6 @@ def test_revised_content_is_written_and_marked_changed(httpx_mock, tmp_path, pub
 
     assert target.read_bytes() == OTHER_PDF
     meta = json.loads((tmp_path / "p936.meta.json").read_text())
-    # changed is what tells ingest the chunks for this pub are stale.
     assert meta["changed"] is True
 
 
@@ -94,6 +94,14 @@ def test_a_non_200_names_the_status(httpx_mock, tmp_path, pub):
     httpx_mock.add_response(url=pub.url, status_code=503, content=PDF)
 
     with pytest.raises(FetchError, match="returned 503"):
+        fetch_publication(pub, data_dir=tmp_path)
+
+
+def test_a_download_that_times_out_is_a_fetch_error(httpx_mock, tmp_path, pub):
+    httpx_mock.add_exception(httpx.ReadTimeout("too slow"))
+
+    # httpx's errors descend from Exception, so ingest used to miss this one.
+    with pytest.raises(FetchError, match="could not be downloaded"):
         fetch_publication(pub, data_dir=tmp_path)
 
 

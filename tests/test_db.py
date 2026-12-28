@@ -3,6 +3,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 import numpy as np
+import psycopg2
 import pytest
 
 from taxcite import db as db_module
@@ -135,6 +136,19 @@ def test_release_connection_returns_conn_to_pool_instead_of_closing(monkeypatch)
 
     pool_instance.putconn.assert_called_once_with(conn)
     conn.close.assert_not_called()
+
+
+def test_a_connection_killed_by_a_restart_gives_its_slot_back(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@localhost/taxcite")
+    dead, cursor = _make_conn()
+    cursor.execute.side_effect = psycopg2.OperationalError("server closed the connection")
+    pool_instance = MagicMock()
+    pool_instance.getconn.return_value = dead
+    with patch("taxcite.db.psycopg2.pool.ThreadedConnectionPool", return_value=pool_instance):
+        with pytest.raises(psycopg2.OperationalError):
+            db_module.get_connection()
+
+    pool_instance.putconn.assert_called_once_with(dead)
 
 
 def test_release_connection_without_a_pool_closes_directly():
