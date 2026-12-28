@@ -17,21 +17,22 @@ failure below.
 `GET /status` is the useful one, and it carries three signals:
 
 - `ingest` is `idle | running | ready | error`. `ready` means every publication is
-  loaded. The `error` field reflects the last ingest only, never the database.
+  loaded. The `error` field reflects the last ingest only, never the database, and
+  `stage` then names the publications that failed.
 - `chunks_by_pub` comes from a real query when `DATABASE_URL` is set. An empty map
   means the corpus was never ingested, or that the database did not answer. The
   second is logged as `Database unavailable for /status` and turns `answering` to
   `database_down`, unless a key is missing too.
 - `answering` is `live` or the first of these that applies: `not_configured`,
   `database_down`, `no_credits`, `capped`, `key_rejected`, `not_ready`. Names only,
-  never values. Check this before blaming the model for a 500. `not_configured` is
-  key presence. `database_down` and `not_ready` come from the same query as
-  `chunks_by_pub`, so they are current on every read. The other three are observed
-  rather than probed, since checking costs a call, so each reports what the last
-  call actually got back, clears on the next one that works, and expires after ten
-  minutes. That distinction exists because on 2026-11-22 the balance hit zero,
-  every answer failed, and this field said `live` throughout: key presence cannot
-  tell configured from funded.
+  never values. Check this before blaming the model for a 500. `not_configured` means
+  a vendor key or `DATABASE_URL` is unset. `database_down` and `not_ready` come from
+  the same query as `chunks_by_pub`, so they are current on every read. The other
+  three are observed rather than probed, since checking costs a call, so each
+  reports what the last call actually got back, clears on the next one that works,
+  and expires after ten minutes. That distinction exists because on 2026-11-22 the
+  balance hit zero, every answer failed, and this field said `live` throughout: key
+  presence cannot tell configured from funded.
 
 There are two tracers and they answer different questions. Reaching for the wrong
 one is how you conclude a node failed when you cannot see nodes at all.
@@ -66,7 +67,7 @@ HTTP status.
 default allows. This is worth knowing before you go looking for a 90 second
 ceiling that does not exist.
 
-Four distinct outcomes, and they are not interchangeable:
+Five distinct outcomes, and they are not interchangeable:
 
 - The cost cap trips first. `CostBudgetExceeded` is caught and logged as
   `Cost cap tripped for thread <id>`, and the caller gets **503** with
@@ -76,29 +77,33 @@ Four distinct outcomes, and they are not interchangeable:
   thread <id>`, and the caller gets **503** saying the deployment is out of model
   credits. This used to be a bare 500 from FastAPI's default handler, because
   `anthropic.BadRequestError` descends from `Exception` rather than `ValueError`
-  or `RuntimeError` and no clause caught it. Anthropic gives an exhausted balance
-  no distinct type or code, so the message text is the only signal; any other
-  `BadRequestError` still reaches the default handler rather than being
-  mislabelled.
+  or `RuntimeError` and no clause caught it. A `billing_error` type or the balance
+  sentence in the message counts as this case; any other `BadRequestError` still
+  reaches the default handler rather than being mislabelled.
 - The key is turned down. Logged as `Anthropic rejected the key for thread <id>`,
   the caller gets **503**, and `answering` goes to `key_rejected`.
 - Anything else the SDK raises, such as a rate limit or a dropped connection, is
   logged as `Anthropic failed for thread <id>` with a traceback, and the caller
   gets **503** with "Answer generation unavailable. Retry shortly." `answering`
   is left alone, because one failed call says nothing about the next.
+- The answer runs past `max_tokens`. Logged as `Answer cut off for thread <id>`, and
+  the caller gets **200** with a sentence saying so in place of the answer. The call
+  was paid for, so the run ends there: approving again returns the same sentence
+  instead of paying for another try.
 
 Nothing in `src/` retries. The Anthropic SDK retries twice on its own before any
 of this happens; Voyage's client does not retry.
 
 **Recovery:** send the same `thread_id` to `POST /ask/resume` again. Approving
 writes the answer from the passages already found, and declining ends the run
-without another call. For a tripped cost cap, the window has to pass or the budget
+without another call. If the answer was written and the connection dropped before it
+arrived, approving again returns it at no cost. For a tripped cost cap, the window has to pass or the budget
 has to be raised; retrying immediately gets the same 503.
 
 ## 2. Postgres is unreachable
 
 `retrieve` embeds the question and searches the `chunks` table, whose index is
-**HNSW** (`db.py:46`, `ON chunks USING hnsw (embedding vector_cosine_ops)`). An
+**HNSW** (`db.py:47`, `ON chunks USING hnsw (embedding vector_cosine_ops)`). An
 earlier version used IVFFlat and that was a defect, not a design: the index is
 created at migration time before any rows exist, and IVFFlat derives its centroids
 from the data present at build time, so it was trained on an empty table. HNSW
@@ -114,6 +119,9 @@ back with it, so there is nothing to rebuild by hand. If the data itself is
 suspect, re-ingest (section 3); `upsert_chunk` is an upsert, so re-ingesting over
 existing rows is safe.
 
+After a restart of Postgres, the first question can still get that 503: the pool
+hands out the connection the restart killed, then drops it. The next one connects.
+
 ## 3. Voyage turns a call down, during ingest or a query
 
 Both paths call the same API. `embed_texts` during ingest, `embed_query` at
@@ -121,9 +129,12 @@ request time, both `voyage-3.5-lite` (`EMBED_MODEL`). The Ragas judge embeds wit
 `voyage-3`, which is a different model and only used by the eval.
 
 **Detection, ingest:** `ingest` goes to `error` and the log has
-`auto-ingest: failed at stage <pub>` with the cause. A bug kills the thread
-instead of being logged as a failure, but `ingest` still goes to `error`. Until
-every publication is in, `answering` says `not_ready`.
+`auto-ingest: failed at stage <pub>` with the cause. A failed download, a damaged PDF
+or a refused batch costs that publication only, and the rest still load. A rejected
+key, a tripped cost cap or a lost database ends the run, since the next publication
+would fail the same way. A bug kills the thread instead of being logged as a failure,
+but `ingest` still goes to `error`. Until every publication of the first load is in,
+`answering` says `not_ready`. One added to `CORPUS` after that does not turn answers off.
 
 **Detection, query:** a rejected key is logged as `Voyage rejected the key for
 thread <id>` and turns `answering` to `key_rejected`. Anything else, such as a
@@ -132,15 +143,17 @@ alone. The caller gets **503** both ways.
 
 **Recovery, rejected key:** replace `VOYAGE_API_KEY` and restart.
 
-**Recovery, ingest:** restart. The server loads the publications that have no rows
-and leaves the others alone. That works because each publication commits as a unit
+**Recovery, ingest:** restart. The server loads the publications whose row in
+`publications` is missing or disagrees with the current tax year or the number of
+chunks stored, and leaves the others alone. That works because each publication commits as a unit
 and rolls back on a `psycopg2.Error`, so a mid-run failure leaves whole
 publications, not half of one.
 
 To redo one that is already loaded, run `python -m taxcite ingest p501`; without an
-id it redoes all 14. It is safe to repeat: `db.py:113` is `ON CONFLICT (pub_id,
-ordinal) DO UPDATE SET`, so a second run refreshes rows rather than skipping them,
-and `prune_chunks` drops any trailing chunks a shorter re-parse leaves behind. After
+id it redoes all 14. It is safe to repeat: text that has not changed keeps its vectors
+and costs nothing, and for the rest `db.py:142` is `ON CONFLICT (pub_id, ordinal) DO
+UPDATE SET` while `prune_chunks` drops any trailing chunks a shorter re-parse leaves
+behind. To pay for new vectors anyway, empty the `chunks` table and restart. After
 a repair by hand `answering` goes back to `live` on its own, while `ingest` says
 `error` until the next restart.
 

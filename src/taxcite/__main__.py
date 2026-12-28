@@ -6,36 +6,19 @@ import argparse
 import sys
 from pathlib import Path
 
-import psycopg2
-
-from taxcite.chunk import chunk_pages
-from taxcite.fetch import fetch_publication
 from taxcite.manifest import CORPUS, get_publication
-from taxcite.parse import parse_pdf
 
 
 def cmd_ingest(pub_ids: list[str]) -> int:
     from taxcite import db
-    from taxcite.embed import embed_texts
+    from taxcite.ingest import load_publication
 
     pubs = [get_publication(p) for p in pub_ids] if pub_ids else list(CORPUS)
     conn = db.get_connection()
     try:
         db.run_migration(conn)
         for pub in pubs:
-            path = fetch_publication(pub)
-            pages = parse_pdf(path)
-            chunks = chunk_pages(pub.pub_id, pages)
-            texts = [c.text for c in chunks]
-            embeddings = embed_texts(texts)
-            try:
-                for chunk, embedding in zip(chunks, embeddings):
-                    db.upsert_chunk(conn, chunk, embedding, commit=False)
-                db.prune_chunks(conn, pub.pub_id, len(chunks), commit=False)
-                conn.commit()
-            except psycopg2.Error:
-                conn.rollback()
-                raise
+            pages, chunks = load_publication(conn, pub)
             total_chars = sum(len(c.text) for c in chunks)
             print(
                 f"{pub.pub_id:>6}  {len(pages):>4} pages  {len(chunks):>5} chunks  "

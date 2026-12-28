@@ -17,7 +17,10 @@ from fastapi.testclient import TestClient
 from langgraph.checkpoint.memory import MemorySaver
 
 from taxcite.chunk import Chunk
-from taxcite.manifest import CORPUS
+from taxcite.cost import AnswerTruncated, CostBudgetExceeded
+from taxcite.fetch import FetchError
+from taxcite.manifest import CORPUS, TAX_YEAR
+from taxcite.parse import ParseError
 from taxcite.server import app
 
 _BASE_STATE = {
@@ -102,11 +105,12 @@ def configured_deployment(monkeypatch):
     always assumed and never stated. tests/test_ask_without_keys.py covers the
     unset case.
 
-    CI points DATABASE_URL at an empty Postgres, where /status is never live. A
-    test that wants a database sets one."""
+    CI points DATABASE_URL at an empty Postgres, where /status is never live, so
+    the database here is a stand-in with every publication loaded."""
     monkeypatch.setenv("VOYAGE_API_KEY", "test-voyage-key")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-anthropic-key")
-    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://nobody@localhost/nothing")
+    _stub_db(monkeypatch, chunk_counts={pub.pub_id: 120 for pub in CORPUS})
 
 
 @pytest.fixture
@@ -212,8 +216,8 @@ class TestAsk:
         assert "model credits" in resp.json()["detail"]
 
     def test_a_different_bad_request_is_not_called_a_credit_problem(self):
-        # BadRequestError covers every malformed request, so matching on the
-        # message is the only signal. Anything else keeps the behaviour it had.
+        # BadRequestError covers every malformed request, so only a billing type or
+        # the balance message counts. Anything else keeps the behaviour it had.
         mock = MagicMock()
         mock.invoke.side_effect = _bad_request("max_tokens: must be >= 1")
         with patch("taxcite.server._graph", mock):
@@ -289,8 +293,8 @@ class TestAsk:
     def test_an_ask_does_not_clear_a_refusal_it_never_saw(self):
         # /ask stops at the human_review interrupt, so it never calls Anthropic.
         # It used to clear the flag anyway, which put /status back to "live"
-        # while generation was still refusing, and the page reads /status once
-        # on load, so a stale tab was enough to trigger it.
+        # while generation was still refusing, and the page reads /status before
+        # every question, so the next visitor was offered an answer that failed.
         from taxcite import server
 
         server._billing["blocked"] = True
@@ -396,11 +400,11 @@ class TestIngestThread:
             patch.dict(server._ingest, {}, clear=True),
             patch("taxcite.db.get_connection", return_value=MagicMock()),
             patch("taxcite.db.release_connection"),
-            patch("taxcite.fetch.fetch_publication", return_value="ignored-path"),
-            patch("taxcite.parse.parse_pdf", return_value=[]),
-            patch("taxcite.chunk.chunk_pages", return_value=[MagicMock(text="c0")]),
+            patch("taxcite.ingest.fetch_publication", return_value="ignored-path"),
+            patch("taxcite.ingest.parse_pdf", return_value=[]),
+            patch("taxcite.ingest.chunk_pages", return_value=[MagicMock(text="c0")]),
             patch(
-                "taxcite.embed.embed_texts",
+                "taxcite.ingest.embed_texts",
                 side_effect=voyageai.error.AuthenticationError("Provided API key is invalid."),
             ),
         ):
@@ -421,7 +425,7 @@ class TestIngestThread:
             patch.dict(server._ingest, {}, clear=True),
             patch("taxcite.db.get_connection") as mock_conn,
             patch("taxcite.db.release_connection"),
-            patch("taxcite.fetch.fetch_publication", side_effect=RuntimeError("HTTP 404 from IRS")),
+            patch("taxcite.ingest.fetch_publication", side_effect=RuntimeError("HTTP 404 from IRS")),
         ):
             mock_conn.return_value = MagicMock()
             server._run_ingest_thread(list(CORPUS))
@@ -467,10 +471,10 @@ class TestIngestThread:
 
         with (
             patch.dict(server._ingest, {}, clear=True),
-            patch("taxcite.fetch.fetch_publication", return_value="ignored-path"),
-            patch("taxcite.parse.parse_pdf", return_value=[]),
-            patch("taxcite.chunk.chunk_pages", return_value=chunks),
-            patch("taxcite.embed.embed_texts", return_value=[[0.0] * 1024] * len(chunks)),
+            patch("taxcite.ingest.fetch_publication", return_value="ignored-path"),
+            patch("taxcite.ingest.parse_pdf", return_value=[]),
+            patch("taxcite.ingest.chunk_pages", return_value=chunks),
+            patch("taxcite.ingest.embed_texts", return_value=[[0.0] * 1024] * len(chunks)),
             patch("taxcite.db.get_connection", return_value=conn),
             patch("taxcite.db.release_connection"),
             patch("taxcite.db.upsert_chunk") as mock_upsert,
@@ -497,10 +501,10 @@ class TestIngestThread:
 
         with (
             patch.dict(server._ingest, {}, clear=True),
-            patch("taxcite.fetch.fetch_publication", return_value="ignored-path"),
-            patch("taxcite.parse.parse_pdf", return_value=[]),
-            patch("taxcite.chunk.chunk_pages", return_value=chunks),
-            patch("taxcite.embed.embed_texts", return_value=[[0.0] * 1024]),
+            patch("taxcite.ingest.fetch_publication", return_value="ignored-path"),
+            patch("taxcite.ingest.parse_pdf", return_value=[]),
+            patch("taxcite.ingest.chunk_pages", return_value=chunks),
+            patch("taxcite.ingest.embed_texts", return_value=[[0.0] * 1024]),
             patch("taxcite.db.get_connection", return_value=conn),
             patch("taxcite.db.release_connection"),
             patch("taxcite.db.upsert_chunk"),
@@ -524,12 +528,80 @@ class TestIngestThread:
             patch.dict(server._ingest, {}, clear=True),
             patch("taxcite.db.get_connection", return_value=MagicMock()),
             patch("taxcite.db.release_connection"),
-            patch("taxcite.fetch.fetch_publication", side_effect=AttributeError("real bug")),
+            patch("taxcite.ingest.fetch_publication", side_effect=AttributeError("real bug")),
         ):
             with pytest.raises(AttributeError):
                 server._run_ingest_thread(list(CORPUS))
 
             assert server._ingest["state"] == "error"  # not "running" for good
+
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            FetchError("timed out"),
+            ParseError("damaged"),
+            voyageai.error.InvalidRequestError("batch too large"),
+            psycopg2.DataError("bad row"),
+        ],
+        ids=lambda exc: type(exc).__name__,
+    )
+    def test_one_bad_publication_does_not_hold_up_the_rest(self, failure):
+        from taxcite import server
+
+        first, bad, last = CORPUS[:3]
+        loaded = []
+
+        def load(conn, pub):
+            if pub is bad:
+                raise failure
+            loaded.append(pub)
+            return [], [MagicMock()]
+
+        with (
+            patch.dict(server._ingest, {}, clear=True),
+            patch("taxcite.ingest.load_publication", load),
+        ):
+            server._run_ingest_thread([first, bad, last])
+
+            assert loaded == [first, last]
+            assert server._ingest["state"] == "error"
+            assert server._ingest["stage"] == bad.pub_id
+            assert str(failure) in server._ingest["error"]
+
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            voyageai.error.AuthenticationError("bad key"),
+            CostBudgetExceeded("monthly-budget tripped"),
+            psycopg2.OperationalError("server closed the connection"),
+            psycopg2.InterfaceError("connection already closed"),
+        ],
+        ids=lambda exc: type(exc).__name__,
+    )
+    def test_a_failure_every_publication_would_share_ends_the_load(self, failure):
+        from taxcite import server
+
+        with (
+            patch.dict(server._ingest, {}, clear=True),
+            patch("taxcite.ingest.load_publication", side_effect=failure) as load,
+        ):
+            server._run_ingest_thread(list(CORPUS))
+
+            assert load.call_count == 1
+            assert server._ingest["state"] == "error"
+            assert server._ingest["stage"] == CORPUS[0].pub_id
+
+    def test_a_publication_with_no_readable_text_is_still_a_finished_load(self, caplog):
+        from taxcite import server
+
+        with (
+            patch.dict(server._ingest, {}, clear=True),
+            patch("taxcite.ingest.load_publication", return_value=([], [])),
+        ):
+            server._run_ingest_thread([CORPUS[0]])
+
+            assert server._ingest["state"] == "ready"
+        assert f"{CORPUS[0].pub_id} has no readable text" in caplog.text
 
     def test_a_database_that_refuses_the_connection_is_an_ingest_failure(self):
         from taxcite import server
@@ -722,6 +794,44 @@ def review(monkeypatch, no_outages):
 
 
 class TestSecondDecision:
+    def test_an_answer_lost_on_the_way_back_can_be_fetched_again_for_free(self, review):
+        first = review.decide(True)
+
+        again = review.decide(True)
+
+        assert again.status_code == 200
+        assert again.json() == first.json()
+        assert review.generate.call_count == 1
+
+    def test_a_cancellation_lost_on_the_way_back_can_be_repeated(self, review):
+        first = review.decide(False)
+
+        assert review.decide(False).json() == first.json()
+
+    def test_declining_an_answered_question_says_the_answer_is_there(self, review):
+        review.decide(True)
+
+        resp = review.decide(False)
+
+        assert resp.status_code == 409
+        assert "already answered" in resp.json()["detail"]
+
+    def test_approving_a_declined_question_does_not_reopen_it(self, review):
+        review.decide(False)
+
+        assert review.decide(True).status_code == 404
+        assert review.generate.call_count == 0
+
+    def test_an_answer_that_ran_too_long_is_paid_for_once(self, review):
+        review.generate.side_effect = AnswerTruncated("model hit max_tokens")
+
+        first = review.decide(True)
+
+        assert first.status_code == 200
+        assert "length limit" in first.json()["answer"]
+        assert review.decide(True).json() == first.json()
+        assert review.generate.call_count == 1
+
     def test_a_decline_after_a_failed_approval_writes_nothing(self, review):
         review.generate.side_effect = [RuntimeError("cut off"), _ANSWER]
         assert review.decide(True).status_code == 500
@@ -900,8 +1010,15 @@ def test_configure_telemetry_is_a_no_op_without_an_endpoint(monkeypatch):
     assert touched == []
 
 
-def _stub_db(monkeypatch, chunk_counts):
-    """Stand in for every db call the lifespan makes, so nothing opens a socket."""
+def _stub_db(monkeypatch, chunk_counts, records=None):
+    """Stand in for every db call the lifespan makes, so nothing opens a socket.
+
+    Unless a test says otherwise, the records are what a first load leaves behind."""
+    if records is None:
+        records = {
+            pub.pub_id: (TAX_YEAR, chunk_counts[pub.pub_id]) if pub.pub_id in chunk_counts else (None, 0)
+            for pub in CORPUS
+        }
     calls = {"migrated": 0, "released": 0, "closed": 0}
     conn = MagicMock()
 
@@ -910,6 +1027,7 @@ def _stub_db(monkeypatch, chunk_counts):
         "taxcite.db.run_migration", lambda c: calls.__setitem__("migrated", calls["migrated"] + 1)
     )
     monkeypatch.setattr("taxcite.db.count_chunks", lambda c: chunk_counts)
+    monkeypatch.setattr("taxcite.db.load_records", lambda c: records)
     monkeypatch.setattr(
         "taxcite.db.release_connection",
         lambda c: calls.__setitem__("released", calls["released"] + 1),
@@ -976,6 +1094,41 @@ def test_a_restart_loads_only_what_an_unfinished_ingest_left_out(monkeypatch):
 
     with TestClient(app):
         assert started.get(timeout=5.0) == list(CORPUS[-2:])
+
+
+def _records(**changes):
+    """Every publication loaded with 120 chunks this year, except where told otherwise."""
+    records = {pub.pub_id: (TAX_YEAR, 120) for pub in CORPUS}
+    records.update(changes)
+    return {pub_id: record for pub_id, record in records.items() if record}
+
+
+@pytest.mark.parametrize(
+    "counts,records,loads,answering",
+    [
+        pytest.param({}, {}, [], "live", id="unchanged"),
+        pytest.param({}, {"p17": ("2019", 120)}, ["p17"], "not_ready", id="another tax year"),
+        pytest.param({"p17": 0}, {}, ["p17"], "not_ready", id="chunks deleted by hand"),
+        pytest.param({"p17": 0}, {"p17": (TAX_YEAR, 0)}, [], "live", id="no readable text"),
+        pytest.param({"p17": 0}, {"p17": (None, 0)}, ["p17"], "not_ready", id="first load unfinished"),
+        pytest.param({"p17": 0}, {"p17": None}, ["p17"], "live", id="added to the corpus since"),
+    ],
+)
+def test_what_a_start_loads_and_whether_answers_wait_for_it(
+    monkeypatch, no_outages, counts, records, loads, answering
+):
+    from taxcite import server as srv
+
+    chunk_counts = {pub.pub_id: 120 for pub in CORPUS} | counts
+    _stub_db(monkeypatch, {k: n for k, n in chunk_counts.items() if n}, _records(**records))
+    started = queue.SimpleQueue()
+    monkeypatch.setattr(srv, "_run_ingest_thread", started.put)
+
+    with TestClient(app) as client:
+        assert client.get("/status").json()["answering"] == answering
+        if loads:
+            assert [pub.pub_id for pub in started.get(timeout=5.0)] == loads
+    assert started.empty()
 
 
 def test_a_half_loaded_corpus_does_not_count_as_ready(monkeypatch):

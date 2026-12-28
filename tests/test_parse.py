@@ -50,7 +50,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from taxcite.parse import _columns, _gutter_x, parse_pdf
+import pytest
+
+from taxcite.parse import ParseError, _columns, _gutter_x, parse_pdf
 
 PUB = Path(__file__).parent / "fixtures" / "p936-first-11-pages.pdf"
 
@@ -59,6 +61,15 @@ def test_parses_every_page_with_1_based_numbers():
     pages = parse_pdf(PUB)
     assert len(pages) == 11
     assert [p.number for p in pages] == list(range(1, len(pages) + 1))
+
+
+def test_a_damaged_pdf_is_a_parse_error(tmp_path):
+    cut_short = tmp_path / "p936--2024.pdf"
+    cut_short.write_bytes(PUB.read_bytes()[:50_000])
+
+    # pdfplumber's own errors descend from Exception, so ingest used to miss them.
+    with pytest.raises(ParseError, match="p936--2024.pdf could not be read"):
+        parse_pdf(cut_short)
 
 
 def test_body_text_is_not_two_columns_zippered_together():

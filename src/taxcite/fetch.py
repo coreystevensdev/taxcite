@@ -21,14 +21,18 @@ class FetchError(RuntimeError):
 def fetch_publication(pub: Publication, data_dir: Path = DATA_DIR) -> Path:
     """Download a publication PDF, skipping the write when content is unchanged.
 
-    Writes a sidecar .meta.json with the sha256 and fetch timestamp so
-    ingest can tell whether the IRS revised a pub since the last run.
+    Writes a sidecar .meta.json with the sha256 and fetch timestamp, as a record
+    of when the IRS last revised a pub. Ingest does not read it: load_publication
+    compares the text itself before it pays to embed anything.
     """
     data_dir.mkdir(parents=True, exist_ok=True)
     target = data_dir / pub.filename
     meta_path = data_dir / f"{pub.pub_id}.meta.json"
 
-    response = httpx.get(pub.url, follow_redirects=True, timeout=60.0)
+    try:
+        response = httpx.get(pub.url, follow_redirects=True, timeout=60.0)
+    except httpx.HTTPError as exc:
+        raise FetchError(f"{pub.url} could not be downloaded: {exc!r}") from exc
     if response.status_code != 200:
         raise FetchError(f"{pub.url} returned {response.status_code}")
     if not response.content.startswith(b"%PDF"):

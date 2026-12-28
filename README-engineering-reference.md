@@ -1,7 +1,7 @@
 # Detailed engineering reference
 
 ![CI](https://github.com/coreystevensdev/taxcite/actions/workflows/tests.yml/badge.svg)
-![251 tests](https://img.shields.io/badge/tests-251-brightgreen)
+![294 tests](https://img.shields.io/badge/tests-294-brightgreen)
 
 [Live demo](https://taxcite.coreystevens.dev/) presents the recorded 50-question evaluation. See the [main README](README.md) for the project overview and setup.
 
@@ -9,7 +9,7 @@
 
 Ask a US tax question, get an answer that names the IRS publication and page it came from, so you can go read the source yourself rather than trusting the model.
 
-It is a retrieval-augmented generation pipeline over 14 IRS publications, with a human approval step before an answer is generated. The recorded evaluation measures RAG quality: a Ragas harness scores faithfulness, answer relevancy and context precision over 50 questions, and the per-question scores are committed alongside the aggregates. 223 tests (pytest).
+It is a retrieval-augmented generation pipeline over 14 IRS publications, with a human approval step before an answer is generated. The recorded evaluation measures RAG quality: a Ragas harness scores faithfulness, answer relevancy and context precision over 50 questions, and the per-question scores are committed alongside the aggregates. 294 tests (pytest).
 
 ## Engineering at a glance
 
@@ -47,7 +47,7 @@ The LangGraph state machine has five nodes with two conditional edges. `retrieve
 | GET | `/health` | Liveness check, no dependencies |
 | GET | `/status` | Ingest state (`idle`/`running`/`ready`/`error`), chunk counts per publication, and whether answering is `live`, `not_configured`, `database_down`, `not_ready`, `no_credits`, `capped` or `key_rejected`. The last three are observations recorded by a failed call, not probes, and they expire so a topped-up account is noticed. |
 | POST | `/ask` | Runs the graph; returns a complete answer or pauses at `human_review` with a chunks preview |
-| POST | `/ask/resume` | Resumes a paused thread from its `MemorySaver` checkpoint with the human's approve/reject decision. A second decision while one is being carried out gets a 409 |
+| POST | `/ask/resume` | Resumes a paused thread from its `MemorySaver` checkpoint with the human's approve/reject decision. A second decision while one is being carried out gets a 409, and repeating one that finished returns the same result without a new call |
 
 ## Eval Harness
 
@@ -114,12 +114,16 @@ docker compose up -d
 ```
 
 Compose needs no ingest step. When `VOYAGE_API_KEY` is set, `server.py` starts by
-loading every publication that has no rows yet in a background thread. That is all
-14 on a fresh `compose up` with a filled-in `.env`, and the remainder after an
-ingest that was cut short. `/health` answers 200 straight away, and `/status` says
-`not_ready` until all 14 are in, roughly 5 to 10 minutes. Running `taxcite ingest`
-as well embeds all 14 publications a second time, under a separate cost cap, for
-rows that upsert over the first set.
+loading, in a background thread, every publication that is not in the database for
+the current tax year. That is all 14 on a fresh `compose up` with a filled-in
+`.env`, and the remainder after an ingest that was cut short. `/health` answers 200
+straight away, and `/status` says `not_ready` until all 14 are in, roughly 5 to 10
+minutes. One that fails is left for the next start and does not hold up the others.
+
+The `publications` table records the tax year and chunk count each one was loaded
+with. A publication added to `CORPUS` later loads the same way, and answers stay on
+while it does. Running `taxcite ingest` again downloads all 14 but embeds only those
+whose text changed.
 
 ## HITL Interrupt/Resume
 
@@ -130,7 +134,7 @@ The API supports human-in-the-loop review before the generation call. When enabl
   "status": "awaiting_review",
   "thread_id": "uuid",
   "chunks_preview": [
-    {"pub_id": "p936", "pages": "pp.12-14", "excerpt": "Mortgage interest on your main home..."}
+    {"pub_id": "p936", "pages": "pp.12-14", "text": "Mortgage interest on your main home..."}
   ]
 }
 ```
@@ -143,7 +147,7 @@ curl -X POST http://localhost:8000/ask/resume \
   -d '{"thread_id": "<uuid>", "approved": true}'
 ```
 
-The graph resumes from the `MemorySaver` checkpoint and completes generation. Pass `"approved": false` to cancel without a Claude call. If generation fails, the same `thread_id` can be approved again or declined.
+The graph resumes from the `MemorySaver` checkpoint and completes generation. Pass `"approved": false` to cancel without a Claude call. If generation fails, the same `thread_id` can be approved again or declined. An answer cut off at the length limit ends the run instead, because it was paid for and a second try would likely be cut off too.
 
 ## LangSmith Tracing
 
@@ -186,12 +190,12 @@ Answer relevancy at 0.646 is the weakest of the three scores, and it stays in Kn
 ## Known Limitations
 
 - Context window: retrieves top-8 chunks per question; multi-part questions spanning many publications may miss relevant context.
-- No OCR: `pdfplumber` extracts digital text only; scanned pages (some older IRS pubs) are silently skipped.
+- No OCR: `pdfplumber` extracts digital text only; scanned pages (some older IRS pubs) are silently skipped. A publication with no readable text at all is logged and counts as loaded, with no chunks.
 - Per-instance state: both the rate limiter and the HITL `MemorySaver` checkpointer are in-process. Interrupted threads are lost on restart and not shared across replicas; replace `MemorySaver` with `PostgresSaver` for production durability. The guard that stops two approvals of one question from both paying is in-process as well, and would have to move with it.
 - **The corpus is pinned to one tax year, and the dataset has to move with it.** `TAX_YEAR` in `manifest.py` selects which revision `ingest` fetches, from `pub/irs-prior` where publications are addressed by year, rather than `pub/irs-pdf` which always serves the current one. Changing it means rewriting the dataset's dollar figures to match; leaving them out of step scores correct refusals as failures, which is what happened before pinning. The report records `corpus_tax_year` and flags any question whose ground truth names a different one, so the two drifting apart is visible rather than looking like poor retrieval.
 - Answer relevancy at 0.646 is the weakest of the three metrics. Ragas scores it by generating questions from the answer and comparing them to the original. No answer scored above 0.748, and length doesn't explain it: in the committed report the longer half of the answers averaged 0.665 and the shorter half 0.626.
 - Column detection is a heuristic: it looks for a density trough in word coverage across the page. It falls back to single-column when it finds none, which is right for covers and full-width tables, but an unusual layout could still be split in the wrong place.
-- Publications are static snapshots. Re-ingesting fetches the same tax year again, so a newer edition needs `TAXCITE_TAX_YEAR` changed first.
+- Publications are static snapshots. Re-ingesting fetches the same tax year again, so a newer edition needs `TAXCITE_TAX_YEAR` changed first. The next start then loads that year over the old one, and live answers stay off until every publication is in. If the IRS has not published one for that year, they stay off.
 - LangSmith tracing is opt-in, and it is the only path here that reaches a real advisory class. `LANGCHAIN_TRACING_V2` defaults to `false` in `docker-compose.yml`, so the deployed demo does not trace. With it `true`, the `@traceable` decorators in `embed.py`, `rerank.py` and `agent.py` send runs to LangSmith, and older SDK versions let streaming token events bypass output redaction. `pyproject.toml` pins `langsmith>=0.8.18` for that reason, so the path is patched rather than open. It is recorded here because it was the one advisory of thirteen that this project could actually reach: the rest name APIs it never calls (`load_prompt`, `ChatOpenAI`, `pull_prompt`, `TracingMiddleware`, `langgraph_sdk`, and an `HTMLHeaderTextSplitter` in a project that chunks its own PDFs), which is why a version-based scan overstated the exposure.
 
 ## License

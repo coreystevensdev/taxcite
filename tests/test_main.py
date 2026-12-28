@@ -23,10 +23,10 @@ _CHUNKS = [
 def _patch_ingest_pipeline(stack: ExitStack, conn: MagicMock) -> None:
     """Stub every step of cmd_ingest except the db calls under test."""
     stack.enter_context(patch("taxcite.__main__.get_publication", return_value=_PUB))
-    stack.enter_context(patch("taxcite.__main__.fetch_publication", return_value="ignored-path"))
-    stack.enter_context(patch("taxcite.__main__.parse_pdf", return_value=[Page(number=1, text="x")]))
-    stack.enter_context(patch("taxcite.__main__.chunk_pages", return_value=_CHUNKS))
-    stack.enter_context(patch("taxcite.embed.embed_texts", return_value=[[0.0] * 1024] * len(_CHUNKS)))
+    stack.enter_context(patch("taxcite.ingest.fetch_publication", return_value="ignored-path"))
+    stack.enter_context(patch("taxcite.ingest.parse_pdf", return_value=[Page(number=1, text="x")]))
+    stack.enter_context(patch("taxcite.ingest.chunk_pages", return_value=_CHUNKS))
+    stack.enter_context(patch("taxcite.ingest.embed_texts", return_value=[[0.0] * 1024] * len(_CHUNKS)))
     stack.enter_context(patch("taxcite.db.get_connection", return_value=conn))
     stack.enter_context(patch("taxcite.db.release_connection"))
     stack.enter_context(patch("taxcite.db.run_migration"))

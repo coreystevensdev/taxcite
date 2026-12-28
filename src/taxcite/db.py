@@ -10,6 +10,7 @@ import psycopg2.extensions
 import psycopg2.pool
 from pgvector.psycopg2 import register_vector
 
+from taxcite import manifest
 from taxcite.chunk import Chunk
 
 _pool: psycopg2.pool.ThreadedConnectionPool | None = None
@@ -44,6 +45,25 @@ CREATE TABLE IF NOT EXISTS chunks (
 -- table is empty when the index is created.
 CREATE INDEX IF NOT EXISTS chunks_embedding_idx
     ON chunks USING hnsw (embedding vector_cosine_ops);
+
+-- What each publication was loaded from. A null year is one the first load has
+-- not reached. No row at all is one added to the corpus since, and answers do
+-- not wait for it.
+CREATE TABLE IF NOT EXISTS publications (
+    pub_id      TEXT PRIMARY KEY,
+    tax_year    TEXT,
+    chunk_count INTEGER NOT NULL
+);
+
+-- Runs once, while the table is empty. Chunks that are already stored count as
+-- this year's, so a database older than this table is not embedded again.
+INSERT INTO publications (pub_id, tax_year, chunk_count)
+SELECT corpus.pub_id, CASE WHEN count(chunks.id) > 0 THEN %(tax_year)s END, count(chunks.id)
+FROM unnest(%(corpus)s) AS corpus (pub_id)
+LEFT JOIN chunks USING (pub_id)
+WHERE NOT EXISTS (SELECT 1 FROM publications)
+GROUP BY corpus.pub_id
+ON CONFLICT DO NOTHING;
 """
 
 
@@ -64,12 +84,18 @@ def _get_pool() -> psycopg2.pool.ThreadedConnectionPool:
 
 def get_connection() -> psycopg2.extensions.connection:
     conn = _get_pool().getconn()
-    # register_vector needs the vector type to exist first, so a brand-new
-    # database (no prior run_migration call) would otherwise fail to connect.
-    with conn.cursor() as cur:
-        cur.execute("CREATE EXTENSION IF NOT EXISTS vector;")
-    conn.commit()
-    register_vector(conn)
+    try:
+        # register_vector needs the vector type to exist first, so a brand-new
+        # database (no prior run_migration call) would otherwise fail to connect.
+        with conn.cursor() as cur:
+            cur.execute("CREATE EXTENSION IF NOT EXISTS vector;")
+        conn.commit()
+        register_vector(conn)
+    except psycopg2.Error:
+        # A Postgres restart leaves a dead connection in the pool, and one that is
+        # never handed back holds its slot for good.
+        release_connection(conn)
+        raise
     return conn
 
 
@@ -92,7 +118,10 @@ def close_pool() -> None:
 
 def run_migration(conn: psycopg2.extensions.connection) -> None:
     with conn.cursor() as cur:
-        cur.execute(_MIGRATION)
+        cur.execute(
+            _MIGRATION,
+            {"tax_year": manifest.TAX_YEAR, "corpus": [pub.pub_id for pub in manifest.CORPUS]},
+        )
     conn.commit()
 
 
@@ -181,6 +210,48 @@ def search_chunks(
         Chunk(pub_id=r[0], ordinal=r[1], first_page=r[2], last_page=r[3], text=r[4])
         for r in rows
     ]
+
+
+def stored_chunks(conn: psycopg2.extensions.connection, pub_id: str) -> list[Chunk]:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT pub_id, ordinal, first_page, last_page, text
+            FROM chunks
+            WHERE pub_id = %s
+            ORDER BY ordinal
+            """,
+            (pub_id,),
+        )
+        rows = cur.fetchall()
+    return [
+        Chunk(pub_id=r[0], ordinal=r[1], first_page=r[2], last_page=r[3], text=r[4])
+        for r in rows
+    ]
+
+
+def record_load(
+    conn: psycopg2.extensions.connection, pub_id: str, tax_year: str, chunk_count: int
+) -> None:
+    """Leaves the commit to the caller, so the record and the chunks land together."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO publications (pub_id, tax_year, chunk_count)
+            VALUES (%s, %s, %s)
+            ON CONFLICT (pub_id) DO UPDATE SET
+                tax_year    = EXCLUDED.tax_year,
+                chunk_count = EXCLUDED.chunk_count
+            """,
+            (pub_id, tax_year, chunk_count),
+        )
+
+
+def load_records(conn: psycopg2.extensions.connection) -> dict[str, tuple[str | None, int]]:
+    """The tax year and chunk count each publication was last loaded with."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT pub_id, tax_year, chunk_count FROM publications")
+        return {row[0]: (row[1], int(row[2])) for row in cur.fetchall()}
 
 
 def count_chunks(conn: psycopg2.extensions.connection) -> dict[str, int]:

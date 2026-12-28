@@ -46,6 +46,17 @@ def test_one_missing_key_is_enough_to_refuse(client, monkeypatch):
     assert "ANTHROPIC_API_KEY" in str(resp.json()["detail"])
 
 
+def test_a_missing_database_is_named_too(client, monkeypatch):
+    monkeypatch.setenv("VOYAGE_API_KEY", "set")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "set")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    resp = client.post("/ask", json={"question": "x"})
+
+    assert resp.status_code == 503
+    assert "DATABASE_URL" in str(resp.json()["detail"])
+
+
 def test_the_eval_page_is_unaffected_by_missing_keys(client):
     """It reads a committed file, so it owes nothing to either vendor."""
     assert client.get("/").status_code == 200
