@@ -1,7 +1,7 @@
 # Detailed engineering reference
 
 ![CI](https://github.com/coreystevensdev/taxcite/actions/workflows/tests.yml/badge.svg)
-![291 tests](https://img.shields.io/badge/tests-291-brightgreen)
+![294 tests](https://img.shields.io/badge/tests-294-brightgreen)
 
 [Live demo](https://taxcite.coreystevens.dev/) presents the recorded 50-question evaluation. See the [main README](README.md) for the project overview and setup.
 
@@ -9,7 +9,7 @@
 
 Ask a US tax question, get an answer that names the IRS publication and page it came from, so you can go read the source yourself rather than trusting the model.
 
-It is a retrieval-augmented generation pipeline over 14 IRS publications, with a human approval step before an answer is generated. The recorded evaluation measures RAG quality: a Ragas harness scores faithfulness, answer relevancy and context precision over 50 questions, and the per-question scores are committed alongside the aggregates. 291 tests (pytest).
+It is a retrieval-augmented generation pipeline over 14 IRS publications, with a human approval step before an answer is generated. The recorded evaluation measures RAG quality: a Ragas harness scores faithfulness, answer relevancy and context precision over 50 questions, and the per-question scores are committed alongside the aggregates. 294 tests (pytest).
 
 ## Engineering at a glance
 
