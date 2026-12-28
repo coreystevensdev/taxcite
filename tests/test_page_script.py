@@ -33,7 +33,9 @@ _FINISHED = {
 }
 
 
-def _use_the_page(status: list, *presses: str, resume=((200, _FINISHED),)) -> list[dict]:
+def _use_the_page(
+    status: list, *presses: str, ask=((200, _PAUSED),), resume=((200, _FINISHED),)
+) -> list[dict]:
     """Ask a question, press each button in turn, and return what shows after every step.
 
     `status` is what /status says each time it is read, None for no usable reply. The
@@ -44,7 +46,7 @@ def _use_the_page(status: list, *presses: str, resume=((200, _FINISHED),)) -> li
         "presses": presses,
         "replies": {
             "/status": [(200, {"answering": word}) if word else (502, None) for word in status],
-            "/ask": [(200, _PAUSED)],
+            "/ask": ask,
             "/ask/resume": resume,
         },
     }
@@ -99,6 +101,44 @@ def test_declining_after_a_failed_approval_does_not_say_nothing_was_spent():
 
     assert shown["mode"] == "declined"
     assert "spent" not in shown["why"]
+
+
+_OTHER = {**_PAUSED, "chunks_preview": [{"pub_id": "p501", "pages": "p.9", "text": "Dependents."}]}
+
+
+def test_a_slow_first_question_does_not_replace_the_second():
+    [*_, second, late] = _use_the_page(
+        ["live"], "suggestion", "slow reply", ask=[(200, _OTHER, "slow"), (200, _PAUSED)]
+    )
+
+    assert "Pub. 936" in second["cites"]
+    assert late == second
+    assert late["go"] == "Ask"
+
+
+def test_a_slow_answer_does_not_replace_the_next_question():
+    [*_, second, late] = _use_the_page(
+        ["live"], "approve", "suggestion", "slow reply", resume=[(200, _FINISHED, "slow")]
+    )
+
+    assert second["mode"] == "paused for review"
+    assert late == second
+
+
+def test_a_slow_failure_does_not_replace_the_next_question():
+    [*_, second, late] = _use_the_page(
+        ["live"], "suggestion", "slow reply", ask=[(503, {"detail": "down"}, "slow"), (200, _PAUSED)]
+    )
+
+    assert late == second
+
+
+def test_a_question_being_replaced_can_no_longer_be_approved():
+    [*_, asking, _] = _use_the_page(
+        ["live"], "suggestion", "slow reply", ask=[(200, _PAUSED), (200, _PAUSED, "slow")]
+    )
+
+    assert not asking["buttons"]
 
 
 def test_a_question_the_server_no_longer_holds_loses_its_buttons():

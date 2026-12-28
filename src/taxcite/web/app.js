@@ -229,7 +229,11 @@ function showAnswer({mode, why, text, cites, passages}) {
   $("answer").classList.add("on");
 }
 
+// Counts questions, because a slow reply can land after the next one is asked.
+let latest = 0;
+
 function renderGate(threadId) {
+  const asked = latest;
   $("review").innerHTML = `
     <div class="gate">
       <p id="gatenote" role="status">Nothing has been generated yet. Approving runs the model against the passages above;
@@ -262,6 +266,7 @@ function renderGate(threadId) {
         body: JSON.stringify({thread_id: threadId, approved}),
       });
       const d = await res.json();
+      if (asked !== latest) return;
       // The server has dropped this run, so there is nothing left to decide.
       if (res.status === 404) {
         showAnswer({mode: "unavailable", why: d.detail, text: "", cites: []});
@@ -278,7 +283,7 @@ function renderGate(threadId) {
         cites: (d.citations || []).map(c => `${pubName(c.pub_id)} p.${c.first_page}`),
       });
     } catch (e) {
-      askAgain("The request did not complete.");
+      askAgain("The request did not complete. If the answer was already written, approving again shows it at no extra cost.");
     }
   };
 
@@ -287,9 +292,10 @@ function renderGate(threadId) {
 }
 
 async function ask(question) {
+  const asked = ++latest;
+  $("review").innerHTML = "";  // the question being replaced can no longer be approved
   const btn = $("go");
   btn.disabled = true;
-  const was = btn.textContent;
   btn.textContent = "Asking";
 
   try {
@@ -299,6 +305,7 @@ async function ask(question) {
       .then(r => r.ok ? r.json() : {})
       .then(s => s.answering)
       .catch(() => {});
+    if (asked !== latest) return;
     if (answering === "live") {
       const res = await fetch("/ask", {
         method: "POST",
@@ -306,6 +313,7 @@ async function ask(question) {
         body: JSON.stringify({question}),
       });
       const d = await res.json();
+      if (asked !== latest) return;
       if (!res.ok) {
         showAnswer({mode: "unavailable", why: d.detail || `HTTP ${res.status}`, text: "", cites: []});
         return;
@@ -337,6 +345,7 @@ async function ask(question) {
     // Answering is off, so the only honest answers are the ones already run.
     // Matched loosely, because nobody types one of fifty questions verbatim.
     await reportLoaded;
+    if (asked !== latest) return;
     const reason = NOT_LIVE[answering] || "This page could not check whether live answers are on";
     const key = question.trim().toLowerCase().replace(/[^a-z0-9 ]/g, "");
     let hit = RECORDED.get(key);
@@ -366,10 +375,12 @@ async function ask(question) {
       });
     }
   } catch (e) {
-    showAnswer({mode: "error", why: "The request did not complete.", text: "", cites: []});
+    if (asked === latest) showAnswer({mode: "error", why: "The request did not complete.", text: "", cites: []});
   } finally {
-    btn.disabled = false;
-    btn.textContent = was;
+    if (asked === latest) {
+      btn.disabled = false;
+      btn.textContent = "Ask";
+    }
   }
 }
 
