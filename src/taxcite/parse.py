@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pdfplumber
+from pdfplumber.utils.exceptions import MalformedPDFException, PdfminerException
 
 # A gutter has to be this much emptier than the page's typical word coverage
 # before it counts as a column break rather than ordinary spacing.
@@ -19,6 +20,10 @@ _MIN_WORDS_FOR_COLUMNS = 40
 # IRS pubs run to three columns at most; the recursion guard keeps a pathological
 # density profile from splitting a page into slivers.
 _MAX_COLUMN_DEPTH = 2
+
+
+class ParseError(RuntimeError):
+    pass
 
 
 @dataclass(frozen=True)
@@ -89,8 +94,12 @@ def parse_pdf(path: Path) -> list[Page]:
     reading order. Table fidelity is still a known weak spot, tracked separately.
     """
     pages: list[Page] = []
-    with pdfplumber.open(path) as pdf:
-        for i, page in enumerate(pdf.pages, start=1):
-            columns = _columns(page, 0.0, float(page.width))
-            pages.append(Page(number=i, text="\n\n".join(columns).strip()))
+    try:
+        with pdfplumber.open(path) as pdf:
+            for i, page in enumerate(pdf.pages, start=1):
+                columns = _columns(page, 0.0, float(page.width))
+                pages.append(Page(number=i, text="\n\n".join(columns).strip()))
+    except (PdfminerException, MalformedPDFException, ValueError) as exc:
+        # ValueError is pdfplumber refusing to crop a page with an impossible size.
+        raise ParseError(f"{path} could not be read: {exc!r}") from exc
     return pages

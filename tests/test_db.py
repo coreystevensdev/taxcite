@@ -3,11 +3,21 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 import numpy as np
+import psycopg2
 import pytest
 
 from taxcite import db as db_module
 from taxcite.chunk import Chunk
-from taxcite.db import count_chunks, prune_chunks, run_migration, search_chunks, upsert_chunk
+from taxcite.db import (
+    count_chunks,
+    load_records,
+    prune_chunks,
+    record_load,
+    run_migration,
+    search_chunks,
+    stored_chunks,
+    upsert_chunk,
+)
 
 CHUNK_A = Chunk(pub_id="p501", ordinal=0, first_page=1, last_page=2, text="standard deduction text")
 EMBEDDING_A = [0.1] * 1024
@@ -79,6 +89,23 @@ def test_count_chunks_returns_dict():
     assert result == {"p501": 42, "p590a": 18}
 
 
+def test_stored_chunks_compare_equal_to_freshly_cut_ones():
+    conn, _ = _make_conn(rows=[("p501", 0, 1, 2, "standard deduction text")])
+    assert stored_chunks(conn, "p501") == [CHUNK_A]
+
+
+def test_load_records_keep_the_year_and_count():
+    conn, _ = _make_conn(rows=[("p501", "2024", 42), ("p17", None, 0)])
+    assert load_records(conn) == {"p501": ("2024", 42), "p17": (None, 0)}
+
+
+def test_record_load_leaves_the_commit_to_the_caller():
+    conn, cursor = _make_conn()
+    record_load(conn, "p501", "2024", 42)
+    assert cursor.execute.call_args[0][1] == ("p501", "2024", 42)
+    conn.commit.assert_not_called()
+
+
 def test_prune_chunks_deletes_orphan_ordinals():
     conn, cursor = _make_conn()
     cursor.rowcount = 3
@@ -135,6 +162,19 @@ def test_release_connection_returns_conn_to_pool_instead_of_closing(monkeypatch)
 
     pool_instance.putconn.assert_called_once_with(conn)
     conn.close.assert_not_called()
+
+
+def test_a_connection_killed_by_a_restart_gives_its_slot_back(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@localhost/taxcite")
+    dead, cursor = _make_conn()
+    cursor.execute.side_effect = psycopg2.OperationalError("server closed the connection")
+    pool_instance = MagicMock()
+    pool_instance.getconn.return_value = dead
+    with patch("taxcite.db.psycopg2.pool.ThreadedConnectionPool", return_value=pool_instance):
+        with pytest.raises(psycopg2.OperationalError):
+            db_module.get_connection()
+
+    pool_instance.putconn.assert_called_once_with(dead)
 
 
 def test_release_connection_without_a_pool_closes_directly():

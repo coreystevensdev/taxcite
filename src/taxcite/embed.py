@@ -9,6 +9,7 @@ from rolling_cost_cap import CostCap
 
 from taxcite import cost
 
+# Empty the chunks table when changing this: text that has not changed keeps its old vectors.
 EMBED_MODEL = "voyage-3.5-lite"
 EMBED_DIMS = 1024
 BATCH_SIZE = 128

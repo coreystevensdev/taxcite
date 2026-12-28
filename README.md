@@ -1,7 +1,7 @@
 # TaxCite
 
 [![CI](https://github.com/coreystevensdev/taxcite/actions/workflows/tests.yml/badge.svg)](https://github.com/coreystevensdev/taxcite/actions/workflows/tests.yml)
-![251 tests](https://img.shields.io/badge/tests-251-brightgreen)
+![294 tests](https://img.shields.io/badge/tests-294-brightgreen)
 
 Ask a US tax question and get an answer that names the IRS publication and page it came from, so you can check it yourself.
 
@@ -80,7 +80,7 @@ The first start downloads and indexes the 14 publications, which takes about 5 t
 
 ## Testing
 
-251 tests (pytest), including tests against a real PostgreSQL database. CI requires 100% statement and branch coverage.
+294 tests (pytest), including tests against a real PostgreSQL database. CI requires 100% statement and branch coverage.
 
 AI tools helped with development. The evaluation is what found the search and page-reading bugs.
 
@@ -90,7 +90,7 @@ AI tools helped with development. The evaluation is what found the search and pa
 - The model writes the citations. TaxCite does not confirm that a cited page supports the claim.
 - Questions waiting for approval are held in memory, so a restart drops them.
 - Scanned pages are skipped, because the PDF reader only handles digital text.
-- Answers use the 2024 editions. Newer ones need a settings change and a reload.
+- Answers use the 2024 editions. Newer ones need `TAXCITE_TAX_YEAR` changed and a restart, which loads them again.
 
 [The full list](README-engineering-reference.md#known-limitations) also covers page layout detection, scoring and tracing.
 

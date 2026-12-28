@@ -27,53 +27,60 @@ def client(monkeypatch):
     return TestClient(app)
 
 
+@pytest.fixture
+def configured(client, monkeypatch):
+    """Both keys, and a database with every publication loaded. Returns the chunk counts."""
+    from taxcite import db
+    from taxcite.manifest import CORPUS, TAX_YEAR
+
+    counts = {pub.pub_id: 120 for pub in CORPUS}
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    monkeypatch.setenv("VOYAGE_API_KEY", "pa-test")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://nobody@localhost/nothing")
+    monkeypatch.setattr(db, "get_connection", lambda: object())
+    monkeypatch.setattr(db, "release_connection", lambda c: None)
+    monkeypatch.setattr(db, "count_chunks", lambda c: counts)
+    monkeypatch.setattr(
+        db, "load_records", lambda c: {pub.pub_id: (TAX_YEAR, 120) for pub in CORPUS}
+    )
+    return counts
+
+
 def test_status_says_answering_is_not_configured(client):
     body = client.get("/status").json()
 
     assert body["answering"] == "not_configured"
 
 
-def test_status_says_live_once_both_keys_are_set(client, monkeypatch):
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
-    monkeypatch.setenv("VOYAGE_API_KEY", "pa-test")
-
+def test_status_says_live_once_everything_is_set(client, configured):
     assert client.get("/status").json()["answering"] == "live"
 
 
-def test_one_key_alone_is_not_live(client, monkeypatch):
-    """Both are needed to answer, so one is the same as none."""
-    monkeypatch.setenv("VOYAGE_API_KEY", "pa-test")
+@pytest.mark.parametrize("setting", ["ANTHROPIC_API_KEY", "VOYAGE_API_KEY", "DATABASE_URL"])
+def test_one_missing_setting_is_not_live(client, configured, monkeypatch, setting):
+    """All three are needed to answer, so two are the same as none."""
+    monkeypatch.delenv(setting)
 
     assert client.get("/status").json()["answering"] == "not_configured"
 
 
-def test_status_is_not_live_until_every_publication_is_loaded(client, monkeypatch):
-    from taxcite import db
-    from taxcite.manifest import CORPUS
-
-    loaded = {pub.pub_id: 120 for pub in CORPUS[:-1]}
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
-    monkeypatch.setenv("VOYAGE_API_KEY", "pa-test")
-    monkeypatch.setenv("DATABASE_URL", "postgresql://nobody@localhost/nothing")
-    monkeypatch.setattr(db, "get_connection", lambda: object())
-    monkeypatch.setattr(db, "release_connection", lambda c: None)
-    monkeypatch.setattr(db, "count_chunks", lambda c: loaded)
-
+def test_status_is_not_live_until_every_publication_is_loaded(client, configured):
+    del configured["p17"]
     assert client.get("/status").json()["answering"] == "not_ready"
 
-    loaded[CORPUS[-1].pub_id] = 120
+    configured["p17"] = 120
     assert client.get("/status").json()["answering"] == "live"
 
 
-def test_status_says_no_credits_once_a_generation_was_refused_on_balance(client, monkeypatch):
+def test_status_says_no_credits_once_a_generation_was_refused_on_balance(
+    client, configured, monkeypatch
+):
     """Key presence cannot tell a configured deployment from a funded one.
 
     On 2026-11-22 the balance hit zero, every answer 500'd, and this endpoint
     reported "live" the whole time, because all it checked was that the keys
     were set. It reports what the last generation actually got back now.
     """
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
-    monkeypatch.setenv("VOYAGE_API_KEY", "pa-test")
     from taxcite import server
 
     monkeypatch.setitem(server._billing, "blocked", True)

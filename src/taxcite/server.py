@@ -24,8 +24,9 @@ from slowapi.util import get_remote_address
 from voyageai.error import AuthenticationError as VoyageKeyRejected
 from voyageai.error import VoyageError
 
+from taxcite import manifest
 from taxcite.agent import AgentState, build_graph
-from taxcite.cost import CostBudgetExceeded
+from taxcite.cost import AnswerTruncated, CostBudgetExceeded
 from taxcite.manifest import CORPUS, Publication
 
 logger = logging.getLogger(__name__)
@@ -108,47 +109,63 @@ def _is_credit_exhausted(exc: anthropic.BadRequestError) -> bool:
     return getattr(exc, "type", None) == _BILLING or _CREDIT_EXHAUSTED in str(exc)
 
 
-def _missing_publications(chunk_counts: dict[str, int]) -> list[Publication]:
-    # A publication is committed whole, so one with any rows is finished.
-    return [pub for pub in CORPUS if pub.pub_id not in chunk_counts]
+def _missing_publications(
+    chunk_counts: dict[str, int], records: dict[str, tuple[str | None, int]]
+) -> list[Publication]:
+    # The count is compared too, so emptying the chunks table still means loading it again.
+    return [
+        pub
+        for pub in CORPUS
+        if records.get(pub.pub_id) != (manifest.TAX_YEAR, chunk_counts.get(pub.pub_id, 0))
+    ]
+
+
+# These would fail the next publication as well, some of them after paying for it.
+_STOPS_INGEST = (
+    VoyageKeyRejected,
+    CostBudgetExceeded,
+    psycopg2.OperationalError,
+    psycopg2.InterfaceError,
+)
 
 
 def _run_ingest_thread(pubs: list[Publication]) -> None:
     """Load these publications into the vector store. Runs once in a daemon thread."""
     from taxcite import db
-    from taxcite.chunk import chunk_pages
-    from taxcite.embed import embed_texts
-    from taxcite.fetch import fetch_publication
-    from taxcite.parse import parse_pdf
+    from taxcite.ingest import load_publication
 
     _ingest["state"] = "running"
     _ingest.pop("error", None)
     logger.info("auto-ingest: starting")
+    failed: dict[str, str] = {}
     conn = None
     try:
         conn = db.get_connection()
         for pub in pubs:
             _ingest["stage"] = pub.pub_id
-            path = fetch_publication(pub)
-            pages = parse_pdf(path)
-            chunks = chunk_pages(pub.pub_id, pages)
-            embeddings = embed_texts([c.text for c in chunks])
             try:
-                for chunk, embedding in zip(chunks, embeddings):
-                    db.upsert_chunk(conn, chunk, embedding, commit=False)
-                db.prune_chunks(conn, pub.pub_id, len(chunks), commit=False)
-                conn.commit()
-            except psycopg2.Error:
-                conn.rollback()
+                _, chunks = load_publication(conn, pub)
+            except _STOPS_INGEST:
                 raise
+            except (RuntimeError, OSError, psycopg2.Error, VoyageError) as exc:
+                # Covers FetchError/ParseError/EmbeddingError (RuntimeError
+                # subclasses), file I/O (OSError), a row Postgres refuses, and
+                # Voyage's own errors, which descend from Exception.
+                failed[pub.pub_id] = f"{type(exc).__name__}: {exc}"
+                logger.exception("auto-ingest: failed at stage %s", pub.pub_id)
+                continue
+            if not chunks:
+                logger.warning("auto-ingest: %s has no readable text", pub.pub_id)
             logger.info("auto-ingest: %s done (%d chunks)", pub.pub_id, len(chunks))
-        _ingest["state"] = "ready"
-        _ingest.pop("stage", None)
-        logger.info("auto-ingest: complete")
-    except (RuntimeError, OSError, psycopg2.Error, VoyageError) as exc:
-        # Covers FetchError/EmbeddingError/CostBudgetExceeded (RuntimeError
-        # subclasses), pdfplumber file I/O (OSError), DB errors, and Voyage's
-        # own errors, which descend from Exception.
+        if failed:
+            _ingest["state"] = "error"
+            _ingest["stage"] = ", ".join(failed)
+            _ingest["error"] = "; ".join(failed.values())
+        else:
+            _ingest["state"] = "ready"
+            _ingest.pop("stage", None)
+            logger.info("auto-ingest: complete")
+    except _STOPS_INGEST as exc:
         _ingest["state"] = "error"
         # Surface the cause at the thread boundary so /status can report which stage failed.
         _ingest["error"] = f"{type(exc).__name__}: {exc}"
@@ -194,14 +211,14 @@ async def lifespan(app: FastAPI):
         conn = db.get_connection()
         try:
             db.run_migration(conn)
-            chunk_counts = db.count_chunks(conn)
+            missing = _missing_publications(db.count_chunks(conn), db.load_records(conn))
         finally:
             db.release_connection(conn)
 
         # Load what is missing in the background: the whole corpus on first boot, the
-        # rest of it after an ingest that died partway. /health has to answer in the
-        # meantime, because the deploy gives up on it after two minutes.
-        missing = _missing_publications(chunk_counts)
+        # rest of it after an ingest that died partway, or whatever a new tax year or a
+        # longer CORPUS asks for. /health has to answer in the meantime, because the
+        # deploy gives up on it after two minutes.
         if missing and os.getenv("VOYAGE_API_KEY"):
             t = threading.Thread(target=_run_ingest_thread, args=(missing,), daemon=True)
             t.start()
@@ -282,6 +299,7 @@ def health() -> dict:
 def status() -> dict:
     """Ingest state: idle | running | ready | error. Ready means every publication is loaded."""
     counts: dict = {}
+    records: dict = {}
     database_down = False
     if os.getenv("DATABASE_URL"):
         from taxcite import db
@@ -289,6 +307,7 @@ def status() -> dict:
         try:
             conn = db.get_connection()
             counts = db.count_chunks(conn)
+            records = db.load_records(conn)
         except psycopg2.errors.UndefinedTable:
             # Before the first ingest the chunks table does not exist. This is
             # the endpoint you check to find that out, so it reports an empty
@@ -303,7 +322,7 @@ def status() -> dict:
 
     # The page needs to know this before it renders a control that may not work.
     # Names only, never values: this endpoint is public.
-    if not all(os.environ.get(k) for k in _REQUIRED_KEYS):
+    if not all(os.environ.get(k) for k in _REQUIRED_SETTINGS):
         answering = "not_configured"
     elif database_down:
         answering = "database_down"
@@ -320,8 +339,10 @@ def status() -> dict:
         answering = "capped"
     elif _degraded(_voyage_key, "rejected") or _degraded(_anthropic_key, "rejected"):
         answering = "key_rejected"
-    elif os.getenv("DATABASE_URL") and _missing_publications(counts):
+    elif not records or any(p.pub_id in records for p in _missing_publications(counts, records)):
         # Last, because chunks_by_pub shows it too and the others appear nowhere else.
+        # A missing publication with no record was added to a corpus that already
+        # answered without it.
         answering = "not_ready"
     else:
         answering = "live"
@@ -340,23 +361,29 @@ def status() -> dict:
     return body
 
 
-# Both vendors are read deep inside graph nodes, where a missing key surfaces as
-# a KeyError and reaches the caller as a 500 with a stack trace. Checked up front
+# All three are read deep inside graph nodes, where a missing one surfaces as a
+# KeyError and reaches the caller as a 500 with a stack trace. Checked up front
 # instead, so a deployment without them says so rather than looking broken.
-_REQUIRED_KEYS = ("VOYAGE_API_KEY", "ANTHROPIC_API_KEY")
+_REQUIRED_SETTINGS = ("VOYAGE_API_KEY", "ANTHROPIC_API_KEY", "DATABASE_URL")
 
 _KEY_REJECTED = "Question answering is unavailable: a service it needs turned down this deployment's key."
 
 
-def _require_vendor_keys() -> None:
-    missing = [k for k in _REQUIRED_KEYS if not os.environ.get(k)]
+_TOO_LONG = (
+    "The answer ran past the length limit and was cut off, so it is not shown. "
+    "Try a narrower question."
+)
+
+
+def _require_settings() -> None:
+    missing = [k for k in _REQUIRED_SETTINGS if not os.environ.get(k)]
     if missing:
         raise HTTPException(
             status_code=503,
             detail=(
                 "Question answering is not configured on this deployment: "
                 + ", ".join(missing)
-                + " is unset. The evaluation report at / needs neither and is unaffected."
+                + " is unset. The evaluation report at / needs none of them and is unaffected."
             ),
         )
 
@@ -364,7 +391,7 @@ def _require_vendor_keys() -> None:
 @app.post("/ask")
 @limiter.limit("10/minute")
 def ask(request: Request, req: AskRequest) -> AskCompleteResponse | AskAwaitingResponse:
-    _require_vendor_keys()
+    _require_settings()
     thread_id = str(uuid.uuid4())
     config = {"configurable": {"thread_id": thread_id}}
     initial: AgentState = {
@@ -440,7 +467,10 @@ def ask(request: Request, req: AskRequest) -> AskCompleteResponse | AskAwaitingR
             ],
         )
 
-    values = snapshot.values
+    return _finished(snapshot.values)
+
+
+def _finished(values: dict) -> AskCompleteResponse:
     return AskCompleteResponse(
         answer=values.get("answer", ""),
         citations=[Citation(**c) for c in values.get("citations", [])],
@@ -466,6 +496,16 @@ def _decide(req: ResumeRequest) -> AskCompleteResponse:
 
     snapshot = _graph.get_state(config)
     if not snapshot or not snapshot.next:
+        # The reply to an earlier decision may never have arrived, so the same one
+        # again gets the result it already has.
+        decided = snapshot.values.get("human_approved") if snapshot else None
+        if decided is req.approved:
+            return _finished(snapshot.values)
+        if decided is True:
+            raise HTTPException(
+                status_code=409,
+                detail="This question was already answered. Approve it again to see the answer.",
+            )
         raise HTTPException(status_code=404, detail="No interrupted run found for this thread_id.")
 
     try:
@@ -477,6 +517,13 @@ def _decide(req: ResumeRequest) -> AskCompleteResponse:
             _graph.invoke(None, config=config)
         else:
             _graph.invoke(Command(resume=req.approved), config=config)
+    except AnswerTruncated as exc:
+        # This try was paid for and another would likely overrun the same way, so the
+        # run ends here and approving again costs nothing.
+        logger.warning("Answer cut off for thread %s: %s", req.thread_id, exc)
+        _graph.update_state(
+            config, {"answer": _TOO_LONG, "citations": []}, as_node="generate_answer"
+        )
     except CostBudgetExceeded as exc:
         _mark(_capped, "tripped")
         logger.warning("Cost cap tripped for thread %s: %s", req.thread_id, exc)
@@ -518,11 +565,7 @@ def _decide(req: ResumeRequest) -> AskCompleteResponse:
         _clear(_billing, "blocked")
         _clear(_capped, "tripped")
         _clear(_anthropic_key, "rejected")
-    values = _graph.get_state(config).values
-    return AskCompleteResponse(
-        answer=values.get("answer", ""),
-        citations=[Citation(**c) for c in values.get("citations", [])],
-    )
+    return _finished(_graph.get_state(config).values)
 
 
 _WEB = Path(__file__).resolve().parent / "web"
@@ -593,11 +636,10 @@ async def security_headers(request, call_next):
 
 @app.get("/", include_in_schema=False)
 async def eval_page():
-    """The browsable eval report.
+    """The ask box, and below it the browsable eval report.
 
-    Nothing here is generated: the page reads the committed report and renders
-    it. An ask box would have been the obvious demo and would have shown less,
-    since it hides retrieval and hides whether the answer was any good.
+    The report half generates nothing: the page reads the committed file and
+    renders it. The ask box falls back to that file too when /status is not live.
     """
     return FileResponse(_PAGE, media_type="text/html")
 
