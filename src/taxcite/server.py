@@ -26,6 +26,7 @@ from voyageai.error import VoyageError
 
 from taxcite.agent import AgentState, build_graph
 from taxcite.cost import CostBudgetExceeded
+from taxcite.manifest import CORPUS, Publication
 
 logger = logging.getLogger(__name__)
 
@@ -107,13 +108,17 @@ def _is_credit_exhausted(exc: anthropic.BadRequestError) -> bool:
     return getattr(exc, "type", None) == _BILLING or _CREDIT_EXHAUSTED in str(exc)
 
 
-def _run_ingest_thread() -> None:
-    """Populate the vector store from the IRS corpus. Runs once in a daemon thread."""
+def _missing_publications(chunk_counts: dict[str, int]) -> list[Publication]:
+    # A publication is committed whole, so one with any rows is finished.
+    return [pub for pub in CORPUS if pub.pub_id not in chunk_counts]
+
+
+def _run_ingest_thread(pubs: list[Publication]) -> None:
+    """Load these publications into the vector store. Runs once in a daemon thread."""
     from taxcite import db
     from taxcite.chunk import chunk_pages
     from taxcite.embed import embed_texts
     from taxcite.fetch import fetch_publication
-    from taxcite.manifest import CORPUS
     from taxcite.parse import parse_pdf
 
     _ingest["state"] = "running"
@@ -122,7 +127,7 @@ def _run_ingest_thread() -> None:
     conn = None
     try:
         conn = db.get_connection()
-        for pub in CORPUS:
+        for pub in pubs:
             _ingest["stage"] = pub.pub_id
             path = fetch_publication(pub)
             pages = parse_pdf(path)
@@ -193,14 +198,15 @@ async def lifespan(app: FastAPI):
         finally:
             db.release_connection(conn)
 
-        # On first boot (empty DB), populate the corpus in the background.
-        # The server returns /health 200 immediately so Render's healthcheck
-        # doesn't time out. Queries return empty results until ingest completes.
-        if not chunk_counts and os.getenv("VOYAGE_API_KEY"):
-            t = threading.Thread(target=_run_ingest_thread, daemon=True)
+        # Load what is missing in the background: the whole corpus on first boot, the
+        # rest of it after an ingest that died partway. /health has to answer in the
+        # meantime, because the deploy gives up on it after two minutes.
+        missing = _missing_publications(chunk_counts)
+        if missing and os.getenv("VOYAGE_API_KEY"):
+            t = threading.Thread(target=_run_ingest_thread, args=(missing,), daemon=True)
             t.start()
         else:
-            _ingest["state"] = "ready" if chunk_counts else "idle"
+            _ingest["state"] = "idle" if missing else "ready"
     yield
     if os.getenv("DATABASE_URL"):
         from taxcite import db
@@ -219,6 +225,11 @@ _configure_telemetry(app)
 # In a multi-replica deployment replace with PostgresSaver backed by the same DB.
 _checkpointer = MemorySaver()
 _graph = build_graph(checkpointer=_checkpointer)
+
+# Runs with a decision under way. The checkpointer would let two approvals load
+# the same paused run and pay for an answer each. Per process, like the runs.
+_deciding: set[str] = set()
+_deciding_lock = threading.Lock()
 
 
 class AskRequest(BaseModel):
@@ -269,25 +280,33 @@ def health() -> dict:
 
 @app.get("/status")
 def status() -> dict:
-    """Ingest state: idle | running | ready | error. Ready means /ask is functional."""
+    """Ingest state: idle | running | ready | error. Ready means every publication is loaded."""
     counts: dict = {}
+    database_down = False
     if os.getenv("DATABASE_URL"):
         from taxcite import db
-        conn = db.get_connection()
+        conn = None
         try:
+            conn = db.get_connection()
             counts = db.count_chunks(conn)
-        except psycopg2.Error:
+        except psycopg2.errors.UndefinedTable:
             # Before the first ingest the chunks table does not exist. This is
             # the endpoint you check to find that out, so it reports an empty
             # corpus rather than being the thing that fails.
             logger.info("chunk counts unavailable; corpus not ingested yet")
+        except psycopg2.Error as exc:
+            database_down = True
+            logger.warning("Database unavailable for /status: %s", exc)
         finally:
-            db.release_connection(conn)
+            if conn is not None:
+                db.release_connection(conn)
 
     # The page needs to know this before it renders a control that may not work.
     # Names only, never values: this endpoint is public.
     if not all(os.environ.get(k) for k in _REQUIRED_KEYS):
         answering = "not_configured"
+    elif database_down:
+        answering = "database_down"
     elif _degraded(_billing, "blocked"):
         # Observed, not probed: checking a balance costs a call, so this reports
         # what the last generation actually got back.
@@ -301,6 +320,9 @@ def status() -> dict:
         answering = "capped"
     elif _degraded(_voyage_key, "rejected") or _degraded(_anthropic_key, "rejected"):
         answering = "key_rejected"
+    elif os.getenv("DATABASE_URL") and _missing_publications(counts):
+        # Last, because chunks_by_pub shows it too and the others appear nowhere else.
+        answering = "not_ready"
     else:
         answering = "live"
 
@@ -429,6 +451,17 @@ def ask(request: Request, req: AskRequest) -> AskCompleteResponse | AskAwaitingR
 @limiter.limit("20/minute")
 def ask_resume(request: Request, req: ResumeRequest) -> AskCompleteResponse:
     """Resume a graph run paused at the human_review interrupt."""
+    with _deciding_lock:
+        if req.thread_id in _deciding:
+            raise HTTPException(status_code=409, detail="This question is already being answered.")
+        _deciding.add(req.thread_id)
+    try:
+        return _decide(req)
+    finally:
+        _deciding.discard(req.thread_id)
+
+
+def _decide(req: ResumeRequest) -> AskCompleteResponse:
     config = {"configurable": {"thread_id": req.thread_id}}
 
     snapshot = _graph.get_state(config)
@@ -436,7 +469,14 @@ def ask_resume(request: Request, req: ResumeRequest) -> AskCompleteResponse:
         raise HTTPException(status_code=404, detail="No interrupted run found for this thread_id.")
 
     try:
-        _graph.invoke(Command(resume=req.approved), config=config)
+        if "generate_answer" in snapshot.next:
+            # An earlier approval failed, so the run is past its pause. LangGraph
+            # ignores a resume value there and generates whatever was decided, so
+            # this decision is recorded as the review's own.
+            _graph.update_state(config, {"human_approved": req.approved}, as_node="human_review")
+            _graph.invoke(None, config=config)
+        else:
+            _graph.invoke(Command(resume=req.approved), config=config)
     except CostBudgetExceeded as exc:
         _mark(_capped, "tripped")
         logger.warning("Cost cap tripped for thread %s: %s", req.thread_id, exc)

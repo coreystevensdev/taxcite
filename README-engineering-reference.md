@@ -1,7 +1,7 @@
 # Detailed engineering reference
 
 ![CI](https://github.com/coreystevensdev/taxcite/actions/workflows/tests.yml/badge.svg)
-![237 tests](https://img.shields.io/badge/tests-237-brightgreen)
+![251 tests](https://img.shields.io/badge/tests-251-brightgreen)
 
 [Live demo](https://taxcite.coreystevens.dev/) presents the recorded 50-question evaluation. See the [main README](README.md) for the project overview and setup.
 
@@ -45,9 +45,9 @@ The LangGraph state machine has five nodes with two conditional edges. `retrieve
 | Method | Path | What it does |
 |---|---|---|
 | GET | `/health` | Liveness check, no dependencies |
-| GET | `/status` | Ingest state (`idle`/`running`/`ready`/`error`), chunk counts per publication, and whether answering is `live`, `not_configured`, `no_credits`, `capped` or `key_rejected`. The last three are observations recorded by a failed call, not probes, and they expire so a topped-up account is noticed. |
+| GET | `/status` | Ingest state (`idle`/`running`/`ready`/`error`), chunk counts per publication, and whether answering is `live`, `not_configured`, `database_down`, `not_ready`, `no_credits`, `capped` or `key_rejected`. The last three are observations recorded by a failed call, not probes, and they expire so a topped-up account is noticed. |
 | POST | `/ask` | Runs the graph; returns a complete answer or pauses at `human_review` with a chunks preview |
-| POST | `/ask/resume` | Resumes a paused thread from its `MemorySaver` checkpoint with the human's approve/reject decision |
+| POST | `/ask/resume` | Resumes a paused thread from its `MemorySaver` checkpoint with the human's approve/reject decision. A second decision while one is being carried out gets a 409 |
 
 ## Eval Harness
 
@@ -113,12 +113,13 @@ cp .env.example .env
 docker compose up -d
 ```
 
-Compose needs no ingest step. `server.py` starts one in a background thread on
-first boot when the corpus is empty and `VOYAGE_API_KEY` is set, which is the
-state a fresh `compose up` with a filled-in `.env` produces. `/health` answers
-200 straight away and queries return nothing until it finishes, roughly 5 to 10
-minutes. Running `taxcite ingest` as well embeds all 14 publications a second
-time, under a separate cost cap, for rows that upsert over the first set.
+Compose needs no ingest step. When `VOYAGE_API_KEY` is set, `server.py` starts by
+loading every publication that has no rows yet in a background thread. That is all
+14 on a fresh `compose up` with a filled-in `.env`, and the remainder after an
+ingest that was cut short. `/health` answers 200 straight away, and `/status` says
+`not_ready` until all 14 are in, roughly 5 to 10 minutes. Running `taxcite ingest`
+as well embeds all 14 publications a second time, under a separate cost cap, for
+rows that upsert over the first set.
 
 ## HITL Interrupt/Resume
 
@@ -142,7 +143,7 @@ curl -X POST http://localhost:8000/ask/resume \
   -d '{"thread_id": "<uuid>", "approved": true}'
 ```
 
-The graph resumes from the `MemorySaver` checkpoint and completes generation. Pass `"approved": false` to cancel without a Claude call.
+The graph resumes from the `MemorySaver` checkpoint and completes generation. Pass `"approved": false` to cancel without a Claude call. If generation fails, the same `thread_id` can be approved again or declined.
 
 ## LangSmith Tracing
 
@@ -186,7 +187,7 @@ Answer relevancy at 0.646 is the weakest of the three scores, and it stays in Kn
 
 - Context window: retrieves top-8 chunks per question; multi-part questions spanning many publications may miss relevant context.
 - No OCR: `pdfplumber` extracts digital text only; scanned pages (some older IRS pubs) are silently skipped.
-- Per-instance state: both the rate limiter and the HITL `MemorySaver` checkpointer are in-process. Interrupted threads are lost on restart and not shared across replicas; replace `MemorySaver` with `PostgresSaver` for production durability.
+- Per-instance state: both the rate limiter and the HITL `MemorySaver` checkpointer are in-process. Interrupted threads are lost on restart and not shared across replicas; replace `MemorySaver` with `PostgresSaver` for production durability. The guard that stops two approvals of one question from both paying is in-process as well, and would have to move with it.
 - **The corpus is pinned to one tax year, and the dataset has to move with it.** `TAX_YEAR` in `manifest.py` selects which revision `ingest` fetches, from `pub/irs-prior` where publications are addressed by year, rather than `pub/irs-pdf` which always serves the current one. Changing it means rewriting the dataset's dollar figures to match; leaving them out of step scores correct refusals as failures, which is what happened before pinning. The report records `corpus_tax_year` and flags any question whose ground truth names a different one, so the two drifting apart is visible rather than looking like poor retrieval.
 - Answer relevancy at 0.646 is the weakest of the three metrics. Ragas scores it by generating questions from the answer and comparing them to the original. No answer scored above 0.748, and length doesn't explain it: in the committed report the longer half of the answers averaged 0.665 and the shorter half 0.626.
 - Column detection is a heuristic: it looks for a density trough in word coverage across the page. It falls back to single-column when it finds none, which is right for covers and full-width tables, but an unusual layout could still be split in the wrong place.
