@@ -14,26 +14,24 @@ chunk-search node; `retrieve` does both.
 tells you the process is up and nothing else, so it stays 200 through every
 failure below.
 
-`GET /status` is the useful one, and it carries three independent signals:
+`GET /status` is the useful one, and it carries three signals:
 
-- `ingest` is `idle | running | ready | error`. The `error` field reflects the
-  last ingest only, never the database.
+- `ingest` is `idle | running | ready | error`. `ready` means every publication is
+  loaded. The `error` field reflects the last ingest only, never the database.
 - `chunks_by_pub` comes from a real query when `DATABASE_URL` is set. An empty map
-  with a 200 means the corpus was never ingested; `count_chunks` failing is caught
-  on purpose so this endpoint can report that rather than be the thing that fails.
-- `answering` is `live`, `not_configured`, `no_credits`, `capped` or
-  `key_rejected`. Names only, never values. Check this before blaming the model
-  for a 500. `not_configured` is key presence. The last three are observed rather
-  than probed, since checking costs a call, so each reports what the last call
-  actually got back, clears on the next one that works, and expires after ten
+  means the corpus was never ingested, or that the database did not answer. The
+  second is logged as `Database unavailable for /status` and turns `answering` to
+  `database_down`, unless a key is missing too.
+- `answering` is `live` or the first of these that applies: `not_configured`,
+  `database_down`, `no_credits`, `capped`, `key_rejected`, `not_ready`. Names only,
+  never values. Check this before blaming the model for a 500. `not_configured` is
+  key presence. `database_down` and `not_ready` come from the same query as
+  `chunks_by_pub`, so they are current on every read. The other three are observed
+  rather than probed, since checking costs a call, so each reports what the last
+  call actually got back, clears on the next one that works, and expires after ten
   minutes. That distinction exists because on 2026-11-22 the balance hit zero,
   every answer failed, and this field said `live` throughout: key presence cannot
   tell configured from funded.
-
-One sharp edge worth knowing: in `status()`, `db.get_connection()` sits
-*outside* that try block, so if the database is unreachable `/status` raises and
-returns 500 itself. A 500 from `/status` is therefore a database signal, and an
-empty `chunks_by_pub` with a 200 is not.
 
 There are two tracers and they answer different questions. Reaching for the wrong
 one is how you conclude a node failed when you cannot see nodes at all.
@@ -92,10 +90,10 @@ Four distinct outcomes, and they are not interchangeable:
 Nothing in `src/` retries. The Anthropic SDK retries twice on its own before any
 of this happens; Voyage's client does not retry.
 
-**Recovery:** retry `POST /ask` with a new `thread_id`. Resuming the old thread
-re-enters at `human_review`, not at the failed generation. For a tripped cost cap,
-the window has to pass or the budget has to be raised; retrying immediately gets
-the same 503.
+**Recovery:** send the same `thread_id` to `POST /ask/resume` again. Approving
+writes the answer from the passages already found, and declining ends the run
+without another call. For a tripped cost cap, the window has to pass or the budget
+has to be raised; retrying immediately gets the same 503.
 
 ## 2. Postgres is unreachable
 
@@ -108,8 +106,8 @@ builds incrementally and does not care. Do not reintroduce IVFFlat here.
 
 **Detection:** `psycopg2.OperationalError` is caught specifically and logged as
 `Database unavailable for thread <id>`; the caller gets **503** with "Database
-unavailable. Retry shortly." `/health` is still 200. `/status` returns 500, for the
-reason above; its `error` field stays silent because that field is about ingest.
+unavailable. Retry shortly." `/health` is still 200. `/status` says
+`database_down`; its `error` field stays silent because that field is about ingest.
 
 **Recovery:** bring the database back. The index is part of the table and comes
 back with it, so there is nothing to rebuild by hand. If the data itself is
@@ -124,7 +122,8 @@ request time, both `voyage-3.5-lite` (`EMBED_MODEL`). The Ragas judge embeds wit
 
 **Detection, ingest:** `ingest` goes to `error` and the log has
 `auto-ingest: failed at stage <pub>` with the cause. A bug kills the thread
-instead of being logged as a failure, but `ingest` still goes to `error`.
+instead of being logged as a failure, but `ingest` still goes to `error`. Until
+every publication is in, `answering` says `not_ready`.
 
 **Detection, query:** a rejected key is logged as `Voyage rejected the key for
 thread <id>` and turns `answering` to `key_rejected`. Anything else, such as a
@@ -133,13 +132,17 @@ alone. The caller gets **503** both ways.
 
 **Recovery, rejected key:** replace `VOYAGE_API_KEY` and restart.
 
-**Recovery, ingest:** re-run it. `python -m taxcite ingest` takes optional
-publication ids, so `python -m taxcite ingest p501` redoes one. It is safe to
-repeat: `db.py:113` is `ON CONFLICT (pub_id, ordinal) DO UPDATE SET`, so a second
-run refreshes rows rather than skipping them, and `prune_chunks` drops any
-trailing chunks a shorter re-parse leaves behind. Each publication commits as a
-unit and rolls back on a `psycopg2.Error`, so a mid-run failure leaves whole
+**Recovery, ingest:** restart. The server loads the publications that have no rows
+and leaves the others alone. That works because each publication commits as a unit
+and rolls back on a `psycopg2.Error`, so a mid-run failure leaves whole
 publications, not half of one.
+
+To redo one that is already loaded, run `python -m taxcite ingest p501`; without an
+id it redoes all 14. It is safe to repeat: `db.py:113` is `ON CONFLICT (pub_id,
+ordinal) DO UPDATE SET`, so a second run refreshes rows rather than skipping them,
+and `prune_chunks` drops any trailing chunks a shorter re-parse leaves behind. After
+a repair by hand `answering` goes back to `live` on its own, while `ingest` says
+`error` until the next restart.
 
 **Recovery, query:** retry after the per-minute window. Do not switch embedding
 models to get around it. Stored vectors are 1024-dimensional and a different model
@@ -164,7 +167,8 @@ This looks like a client error and is not one.
 **Recovery:** start over with a new `POST /ask`. The real fix is a
 `PostgresSaver` on the same database, which `build_graph` and the comment above
 `_checkpointer` both name; it is not wired up, so do not describe the deployment
-as durable.
+as durable. `_deciding`, which stops two approvals of one question from both paying,
+is in process memory too and would have to move with it.
 
 ## 5. Retrieval finds nothing
 
