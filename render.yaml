@@ -1,7 +1,7 @@
-# Not the deploy path. taxcite runs as a container on a shared t3.small bound to
+# Kept only as a record; nothing deploys from it. taxcite runs as a container on a shared t3.small bound to
 # 127.0.0.1:8085 behind Caddy; .github/workflows/deploy.yml is the real one.
 #
-# The buildCommand below also contradicts the current build. Dockerfile:30 says
+# The buildCommand below also contradicts the current build. Dockerfile says
 # "No extras", because installing the eval extra put ragas, datasets and the two
 # judge packages into a serving image that never calls them, and weekly-eval.yml
 # runs the eval on a GitHub runner instead. `pip install -e ".[eval]"` is the
