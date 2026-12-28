@@ -609,6 +609,11 @@ async def app_js():
     return FileResponse(_WEB / "app.js", media_type="application/javascript")
 
 
+@app.get("/preview.png", include_in_schema=False)
+async def link_preview():
+    return FileResponse(_WEB / "preview.png", media_type="image/png")
+
+
 # Built once. style-src keeps 'unsafe-inline' because five style= attributes and
 # one element.style assignment remain in the markup, and style injection is a far
 # smaller problem than script injection; script-src carries no such escape.

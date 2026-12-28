@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import struct
 from pathlib import Path
 
 import pytest
@@ -48,6 +49,16 @@ def test_the_root_serves_the_page(client):
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("text/html")
     assert "<!doctype html>" in resp.text.lower()
+
+    image = re.search(
+        r'<meta property="og:image" content="https://taxcite\.coreystevens\.dev(/[^"]+)">', resp.text
+    )
+    assert image, "a shared link has no picture without an absolute og:image"
+    preview = client.get(image.group(1))
+    assert preview.status_code == 200
+    assert preview.headers["content-type"] == "image/png"
+    # Width and height sit at fixed offsets in a PNG's first chunk.
+    assert struct.unpack(">II", preview.content[16:24]) == (1200, 630)
 
 
 def test_the_report_is_served_as_committed(client):
