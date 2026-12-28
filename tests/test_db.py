@@ -8,7 +8,16 @@ import pytest
 
 from taxcite import db as db_module
 from taxcite.chunk import Chunk
-from taxcite.db import count_chunks, prune_chunks, run_migration, search_chunks, upsert_chunk
+from taxcite.db import (
+    count_chunks,
+    load_records,
+    prune_chunks,
+    record_load,
+    run_migration,
+    search_chunks,
+    stored_chunks,
+    upsert_chunk,
+)
 
 CHUNK_A = Chunk(pub_id="p501", ordinal=0, first_page=1, last_page=2, text="standard deduction text")
 EMBEDDING_A = [0.1] * 1024
@@ -78,6 +87,23 @@ def test_count_chunks_returns_dict():
     conn, _ = _make_conn(rows=rows)
     result = count_chunks(conn)
     assert result == {"p501": 42, "p590a": 18}
+
+
+def test_stored_chunks_compare_equal_to_freshly_cut_ones():
+    conn, _ = _make_conn(rows=[("p501", 0, 1, 2, "standard deduction text")])
+    assert stored_chunks(conn, "p501") == [CHUNK_A]
+
+
+def test_load_records_keep_the_year_and_count():
+    conn, _ = _make_conn(rows=[("p501", "2024", 42), ("p17", None, 0)])
+    assert load_records(conn) == {"p501": ("2024", 42), "p17": (None, 0)}
+
+
+def test_record_load_leaves_the_commit_to_the_caller():
+    conn, cursor = _make_conn()
+    record_load(conn, "p501", "2024", 42)
+    assert cursor.execute.call_args[0][1] == ("p501", "2024", 42)
+    conn.commit.assert_not_called()
 
 
 def test_prune_chunks_deletes_orphan_ordinals():
